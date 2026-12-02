@@ -137,7 +137,6 @@ def parse_frames(headers, rows):
 
     if frame_col < 0 and fps_col < 0:
         raise ValueError("没找到帧时间或 FPS 列：请用 PresentMon 导出的 CSV，或旧式带 FrameTime/FPS 的 CSV")
-
     frames = []
     for idx, r in enumerate(rows):
         def get(col):
@@ -505,61 +504,22 @@ def main_conclusion(analysis, has_timestamp):
 
 # ---------------------------------------------------------------- 报告 HTML
 
-def generate_report_html(session_dir, game_name, started_iso, analysis, has_timestamp):
+def generate_report_html(session_dir, game_name, started_iso, analysis, has_timestamp,
+                         frames=None, previous=None, chart=None):
+    """生成报告 HTML（v1.4.0：渲染走 ui/report.py 新模板）。
+
+    frames：抽稀后的帧序列（可选，{'ft','fps'}，≤600 点），用来画时间轴；
+    没有时只画卡顿点。previous：上次同游戏摘要（可选，来自
+    history.last_same_game），有它才画历史对比区。chart：曲线图数据
+    （可选，来自 app_wizard._build_chart_series），有它才画全程曲线区。
+    其余参数与旧签名一致，旧调用方（app_qt、命令行 --analyze）不用改。
+    分析、归因逻辑一字不动，只换渲染。
+    """
+    from ui import report as _report
     main, note = main_conclusion(analysis, has_timestamp)
-    cause_rows = "".join(
-        f"<tr><td>{html.escape(c)}</td><td>{n} 次</td><td style='color:#71717a'>{html.escape(analysis['cause_whys'].get(c, ''))}</td></tr>"
-        for c, n in sorted(analysis["cause_counts"].items(), key=lambda kv: -kv[1])
-    ) or "<tr><td colspan='3'>没有检测到卡顿。</td></tr>"
-    top_events = sorted(analysis["events"], key=lambda e: -e["max_ft"])[:20]
-    event_rows = "".join(
-        f"<tr><td>第 {e['peak']['idx'] + 1} 行</td><td>{fmt(e['peak']['ft'])} 毫秒</td>"
-        f"<td>{fmt(e['peak']['fps'])}</td><td>{html.escape(e['cause'])}</td></tr>"
-        for e in top_events
-    ) or "<tr><td colspan='4'>没有检测到卡顿。</td></tr>"
-    _blind = analysis.get("blind_spots") or []
-    blind_section = ""
-    if _blind:
-        _items = "".join(f"<li>{html.escape(s)}</li>" for s in _blind)
-        blind_section = (f"<h2>本次未采到（盲区，不代表正常）</h2>"
-                         f"<div class='box'><ul>{_items}</ul></div>")
-    page = f"""<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>游戏卡顿诊断报告</title>
-<style>
-body{{margin:0;background:#fafafa;color:#18181b;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;line-height:1.6}}
-.wrap{{max-width:880px;margin:0 auto;padding:32px 20px 48px}}
-h1{{font-size:26px;margin:0 0 8px}} h2{{font-size:18px;margin:32px 0 12px}}
-.box{{background:#fff;border:1px solid #e4e4e7;border-radius:12px;padding:24px}}
-.conclusion{{background:#fff;border:1px solid #e4e4e7;border-left:4px solid #18181b;border-radius:12px;padding:24px}}
-.conclusion p{{font-size:19px;font-weight:600;margin:0 0 8px}} .muted{{color:#71717a;font-size:14px}}
-table{{width:100%;border-collapse:collapse;font-size:14px}}
-th{{text-align:left;color:#71717a;font-weight:500;padding:8px 8px 8px 0;border-bottom:1px solid #e4e4e7}}
-td{{padding:10px 8px 10px 0;border-bottom:1px solid #f4f4f5;vertical-align:top}}
-</style></head><body><div class="wrap">
-<h1>游戏卡顿诊断报告</h1>
-<p class="muted">游戏：{html.escape(game_name)}　开始时间：{html.escape(started_iso)}　记录程序版本：{VERSION}</p>
-<h2>结论：只看这一句</h2>
-<div class="conclusion"><p>{html.escape(main)}</p><p class="muted">{html.escape(note)}</p></div>
-{blind_section}
-<h2>数据一览</h2><div class="box"><table>
-<tr><td style="color:#71717a">总帧数</td><td>{analysis['frame_count']}</td></tr>
-<tr><td style="color:#71717a">平均 FPS</td><td>{fmt(analysis['avg_fps'])}</td></tr>
-<tr><td style="color:#71717a">1% Low FPS</td><td>{fmt(analysis['low1'])}</td></tr>
-<tr><td style="color:#71717a">0.1% Low FPS</td><td>{fmt(analysis['low01'])}</td></tr>
-<tr><td style="color:#71717a">最差一帧</td><td>{fmt(analysis['max_ft'])} 毫秒</td></tr>
-<tr><td style="color:#71717a">卡顿次数</td><td>{len(analysis['events'])}</td></tr>
-<tr><td style="color:#71717a">内存占用平均</td><td>{fmt(analysis['mem_mean'])}%</td></tr>
-</table></div>
-<h2>各种可能原因各占多少</h2><div class="box"><table>
-<tr><th>可能原因</th><th>卡顿次数</th><th>说明</th></tr>{cause_rows}</table>
-<p class="muted">一次卡顿只算一个最可能的原因，排第一的不等于唯一原因，几个原因叠在一起也很常见。传感器和帧数据的对齐是近似的（±几秒），因为它们是两个独立采集。</p></div>
-<h2>最严重的卡顿</h2><div class="box"><table>
-<tr><th>位置</th><th>帧时间</th><th>当时 FPS</th><th>最可能原因</th></tr>{event_rows}</table></div>
-<p class="muted">本报告由游戏卡顿记录程序自动生成，数据只存在你的电脑上，没有上传。</p>
-</div></body></html>
-"""
+    page = _report.render_report_html(
+        game_name, started_iso, VERSION, analysis, main, note,
+        frames=frames, previous=previous, chart=chart)
     out = Path(session_dir) / "报告.html"
     out.write_text(page, encoding="utf-8")
     return out
