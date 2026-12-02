@@ -51,6 +51,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import recorder
 
 VERSION = "1.1.0"
+# 遗留入口（v1.1.0 的 Qt 版），不用于发版；发版只从 app_wizard.py 打包，
+# CI 也只断言向导版版本号。本文件只修与向导版同根的启动闪退，不升版本。
 # 报告 HTML 里写的是 recorder.VERSION，这里改成 Qt 版的版本号，
 # 这样报告里不会还写着 1.0.0-试用版。
 # 注意：直接跑 python recorder.py --analyze 生成的报告仍是 1.0.0-试用版，
@@ -733,7 +735,10 @@ def main():
     # 第二个实例一启动就会把第一个的采集停掉，所以必须挡住）。
     lock_path = os.path.join(tempfile.gettempdir(), "GameStutterRecorder.lock")
     lock = QLockFile(lock_path)
-    if not lock.tryLock():
+    # v1.3.1 修复：PySide6（Qt6）的 QLockFile.tryLock(timeout) 必须传超时毫秒数，
+    # 无参调用在启动时直接抛 TypeError 导致整个程序闪退（与 app_wizard.py 同一处）。
+    # 传 0 表示只试一次、立即返回，正好是单实例检查要的语义。
+    if not lock.tryLock(0):
         QMessageBox.warning(None, "已经在运行", "游戏卡顿记录已经在运行了，不用再开一个。")
         return
     win = RecorderWindow(app)
