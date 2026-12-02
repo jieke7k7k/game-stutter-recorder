@@ -137,6 +137,7 @@ def parse_frames(headers, rows):
 
     if frame_col < 0 and fps_col < 0:
         raise ValueError("没找到帧时间或 FPS 列：请用 PresentMon 导出的 CSV，或旧式带 FrameTime/FPS 的 CSV")
+
     frames = []
     for idx, r in enumerate(rows):
         def get(col):
