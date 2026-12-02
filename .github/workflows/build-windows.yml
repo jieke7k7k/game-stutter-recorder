@@ -3,7 +3,8 @@
 # 上传后要确认 workflows 下只有一个文件。
 # 与 v1.2 工作流的区别：编译与回归加了 pdh_nvml/history/uninstall/test_v13；
 # 新增 LHM Wrapper 编译步骤（失败则构建失败，不静默打成无温度驱动的包）；
-# PyInstaller 加了动态本地导入的 hidden-import；版本断言改为 1.3.2。
+# v1.4.0：版本断言改为 1.4.0；新增 ui 包与 test_ui_v14.py；
+# PyInstaller 加了动态本地导入的 hidden-import。
 name: Build Windows exe (Qt)
 on:
   push:
@@ -21,7 +22,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Compile check
-        run: python -m py_compile recorder.py app_qt.py app_wizard.py pdh_nvml.py history.py uninstall.py tests/test_regression.py tests/test_wizard.py tests/test_v13.py tests/test_uninstall.py
+        run: python -m py_compile recorder.py app_qt.py app_wizard.py pdh_nvml.py history.py uninstall.py ui/__init__.py ui/tokens.py ui/theme.py ui/animations.py ui/report.py tests/test_regression.py tests/test_wizard.py tests/test_v13.py tests/test_uninstall.py tests/test_ui_v14.py
       - name: Smoke test analyze sample
         # g 复审 BLOCK：同一 run 块里多个 python 命令，后面成功会吞掉
         # 前面失败的退出码；每个命令后立即判 $LASTEXITCODE。
@@ -49,10 +50,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "test_v13 failed" }
           python tests/test_uninstall.py
           if ($LASTEXITCODE -ne 0) { throw "test_uninstall failed" }
+          $u = python tests/test_ui_v14.py 2>&1 | Out-String
+          Write-Host $u
+          if ($LASTEXITCODE -ne 0) { throw "test_ui_v14 failed" }
+          if ($u -match "SKIP v1.4.0 UI 测试") { throw "test_ui_v14 skipped: PySide6 not installed" }
       - name: Version check
         run: |
           $v = python app_wizard.py --version
-          if ($v -notmatch "1.3.2") { throw "wizard version mismatch: $v" }
+          if ($v -notmatch "1.4.0") { throw "wizard version mismatch: $v" }
       - name: Download PresentMon from official release
         run: |
           Invoke-WebRequest -Uri "https://github.com/GameTechDev/PresentMon/releases/download/v2.6.0/PresentMon-2.6.0-x64.exe" -OutFile "PresentMon.exe"
@@ -81,7 +86,7 @@ jobs:
         timeout-minutes: 2
         run: |
           $v = .\dist\GameStutterRecorder.exe --version
-          if ($v -notmatch "1.3.2") { throw "packaged exe version mismatch: $v" }
+          if ($v -notmatch "1.4.0") { throw "packaged exe version mismatch: $v" }
       - name: Packaged exe startup smoke test
         # g 复审 P0：旧版只查“8 秒后进程还在不在”是假阳性——PyInstaller
         # --windowed 下未捕获异常会弹模态报错框挂起进程，坏包也会判活；
@@ -100,7 +105,7 @@ jobs:
               ForEach-Object { $_.MainWindowTitle } | Where-Object { $_ -ne "" })
             foreach ($t in $titles) {
               if ($t -match "Unhandled exception|Failed to execute|Fatal error") { $badTitle = $t }
-              if ($t -match "游戏卡顿记录 1.3.2|管理员权限") { $foundMain = $true }
+              if ($t -match "游戏卡顿记录 1.4.0|管理员权限|欢迎使用游戏卡顿记录") { $foundMain = $true }
             }
             if ($badTitle -or $foundMain) { break }
           }
