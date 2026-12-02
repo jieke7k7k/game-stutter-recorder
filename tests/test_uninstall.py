@@ -313,6 +313,53 @@ def main():
         shell_folders={"Documents": r"D:\Redirected\Docs"}, platform="win32")
     check("shell_folders 重定向的 Documents 被拦", ok is False, (ok, _r))
 
+    # 10. v1.4.0 回审：经安装程序装过时，内置卸载要清 unins000.exe
+    #    与 Inno 卸载注册表项，不留“已安装的应用”幽灵条目；便携版
+    #    没有 unins000.exe 时不写这些行。
+    with tempfile.TemporaryDirectory() as td:
+        app_dir = Path(td) / "app"
+        rec_dir = app_dir / "Records"
+        app_dir.mkdir()
+        rec_dir.mkdir()
+        (app_dir / "GameStutterRecorder.exe").write_bytes(b"MZ")
+        (app_dir / "unins000.exe").write_bytes(b"MZ")
+        (app_dir / "unins000.dat").write_bytes(b"dat")
+        plan = uninstall.uninstall_plan(app_dir, rec_dir, delete_records=False)
+        check("安装版 unins000.exe 进删除清单",
+              str(app_dir / "unins000.exe") in plan["files_to_delete"],
+              plan["files_to_delete"])
+        check("安装版 unins000.dat 进删除清单",
+              str(app_dir / "unins000.dat") in plan["files_to_delete"],
+              plan["files_to_delete"])
+        check("安装版记下 Inno 卸载注册表项",
+              len(plan["inno_uninstall_keys"]) == 2
+              and any(k.endswith("_is1") for k in plan["inno_uninstall_keys"]),
+              plan["inno_uninstall_keys"])
+        batch = Path(td) / "inno.bat"
+        uninstall.write_uninstall_batch(app_dir, rec_dir, False, batch)
+        text = batch.read_text(encoding="utf-8")
+        check("批处理删 Inno 卸载注册表项（有才删）",
+              'reg query "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\'
+              '{A3F2C1D4-7E5A-4B2C-9D8E-1F6A5B4C3D21}_is1" >nul 2>&1 && reg delete '
+              '"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\'
+              '{A3F2C1D4-7E5A-4B2C-9D8E-1F6A5B4C3D21}_is1" /f >nul 2>&1' in text, text)
+        check("批处理删 unins000.exe",
+              'unins000.exe' in text, text)
+    with tempfile.TemporaryDirectory() as td:
+        app_dir = Path(td) / "app"
+        rec_dir = app_dir / "Records"
+        app_dir.mkdir()
+        rec_dir.mkdir()
+        (app_dir / "GameStutterRecorder.exe").write_bytes(b"MZ")
+        plan = uninstall.uninstall_plan(app_dir, rec_dir, delete_records=False)
+        check("便携版不记 Inno 卸载注册表项",
+              plan["inno_uninstall_keys"] == [], plan["inno_uninstall_keys"])
+        batch = Path(td) / "portable.bat"
+        uninstall.write_uninstall_batch(app_dir, rec_dir, False, batch)
+        text = batch.read_text(encoding="utf-8")
+        check("便携版批处理不写 unins000",
+              "unins000" not in text and "_is1" not in text, text)
+
     # 6. 静态断言：源码无 for 通配符、无通配符删除、无无效转义
     src = (ROOT / "uninstall.py").read_text(encoding="utf-8")
     check("uninstall.py 源码无 for %%", "for %%" not in src, src)
