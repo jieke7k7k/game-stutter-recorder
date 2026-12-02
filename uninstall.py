@@ -26,6 +26,18 @@ from pathlib import Path, PureWindowsPath
 REGISTRY_KEY = r"HKCU\Software\XiaoMa\GameStutterRecorder"
 DRIVER_MARKER = "lhm_driver_installed.txt"
 
+# 安装程序（Inno Setup）的卸载器与卸载注册表项：程序经安装程序装过
+# 时，程序文件夹里有 unins000.exe；内置卸载必须顺手清掉它和注册表
+# 里的卸载项，否则“已安装的应用”里留一个点不开的幽灵条目。
+# AppId 与 installer/GameStutterRecorder.iss 的 [Setup] AppId 一致。
+INNO_UNINSTALLER = "unins000.exe"
+INNO_UNINSTALLER_DATA = "unins000.dat"
+INNO_APP_ID = "{A3F2C1D4-7E5A-4B2C-9D8E-1F6A5B4C3D21}"
+INNO_UNINSTALL_KEYS = (
+    "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + INNO_APP_ID + "_is1",
+    "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + INNO_APP_ID + "_is1",
+)
+
 # 白名单：只删这几个本程序自己的文件（存在才删），别的什么都不碰。
 WHITELIST_FILES = ("GameStutterRecorder.exe", "PresentMon.exe",
                    "LhmWrapper.exe", DRIVER_MARKER)
@@ -232,11 +244,13 @@ def uninstall_plan(app_dir, records_dir, delete_records=False, current_exe=None,
                    frozen=None, env=None, shell_folders=None, platform=None):
     """算卸载清单（唯一事实来源，界面展示与批处理都从它生成）。
 
-    返回 dict：files_to_delete（白名单文件，只含实际存在的）、
+    返回 dict：files_to_delete（白名单文件，只含实际存在的；经安装程序
+    装过时还含 unins000.exe / unins000.dat）、
     dirs_to_delete（_internal 若存在；Records 仅 delete_records 时）、
     shortcuts_to_delete（两条快捷方式路径，含 %USERPROFILE% 等环境变量）、
     keep_paths（保留的路径，默认含 Records）、delete_driver（是否清驱动）、
-    registry_key、checks（自查清单）。
+    registry_key、inno_uninstall_keys（经安装程序装过时要清的 Inno
+    卸载注册表项，否则为空列表）、checks（自查清单）。
     frozen 默认取 sys.frozen（打包态）；测试可显式注入。
     delete_records=True 时先强制校验 records_dir（不得等于/是程序文件夹
     的上级、本身须安全），违规则抛 ValueError；env / shell_folders /
@@ -254,6 +268,16 @@ def uninstall_plan(app_dir, records_dir, delete_records=False, current_exe=None,
         _p = app_dir / _name
         if _p.exists():
             files.append(str(_p))
+    # v1.4.0 回审：经安装程序装过时，unins000.exe / unins000.dat 也在
+    # 清单里（只删这两个安装器文件，不碰别的）；同时记下要清的
+    # Inno 卸载注册表项，批处理里一并删，免得留幽灵条目。
+    _inno_keys = []
+    if (app_dir / INNO_UNINSTALLER).exists():
+        files.append(str(app_dir / INNO_UNINSTALLER))
+        _dat = app_dir / INNO_UNINSTALLER_DATA
+        if _dat.exists():
+            files.append(str(_dat))
+        _inno_keys = list(INNO_UNINSTALL_KEYS)
     _cur = _current_exe_ok(current_exe, app_dir, frozen)
     if _cur is not None:
         # Windows 文件系统不区分大小写：去重也要不区分大小写，否则
@@ -290,6 +314,7 @@ def uninstall_plan(app_dir, records_dir, delete_records=False, current_exe=None,
         "keep_paths": keep,
         "delete_driver": delete_driver,
         "registry_key": REGISTRY_KEY,
+        "inno_uninstall_keys": _inno_keys,
         "checks": checks,
     }
 
@@ -351,6 +376,10 @@ def write_uninstall_batch(app_dir, records_dir, delete_records, batch_path,
         "ping -n 3 127.0.0.1 >nul",
         'reg delete "%s" /f' % plan["registry_key"],
     ]
+    # 经安装程序装过时：先清 Inno 的卸载注册表项（有才删，无则跳过，
+    # 不报错），再删 unins000.exe 本身；否则“已安装的应用”留幽灵条目。
+    for _ik in plan.get("inno_uninstall_keys") or []:
+        lines.append('reg query "%s" >nul 2>&1 && reg delete "%s" /f >nul 2>&1' % (_ik, _ik))
     if plan["delete_driver"]:
         lines += [
             "sc stop WinRing0 >nul 2>&1",
