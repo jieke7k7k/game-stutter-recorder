@@ -32,6 +32,21 @@ def check(name, ok, detail=""):
         raise AssertionError(f"{name} 失败：{detail}")
 
 
+def _wait_until(cond, timeout_ms=2000):
+    """等动效跑完再断言：固定 sleep 在负载大的机器上会抢跑（220ms 动效
+    在机器跑满时 400ms 未必够，本地实测 15 次里 1 次抢跑），轮询等完成、
+    超时才放弃；断言本身一字不变，动效真不结束仍会失败。"""
+    from PySide6.QtCore import QEventLoop, QTimer as _QTW
+    loop = QEventLoop()
+    timer = _QTW()
+    timer.setInterval(20)
+    timer.timeout.connect(lambda: loop.quit() if cond() else None)
+    _QTW.singleShot(timeout_ms, loop.quit)
+    timer.start()
+    loop.exec()
+    timer.stop()
+
+
 def main():
     app = QApplication.instance() or QApplication(sys.argv)
 
@@ -103,18 +118,14 @@ def main():
     stack.show()
     anim.animate_page_change(stack, 1, forward=True)
     check("切步动效启动后页已切", stack.currentIndex() == 1)
-    loop = QEventLoop()
-    _QT.singleShot(400, loop.quit)
-    loop.exec()
+    _wait_until(lambda: stack.currentWidget().graphicsEffect() is None)
     check("切步动效结束后 effect 已清", stack.currentWidget().graphicsEffect() is None)
     check("切步动效结束后边距已复位", stack.contentsMargins().left() == 0)
     # 指示器淡入：可见控件上跑完清 effect
     circle = QLabel("1")
     circle.show()
     anim.fade_in(circle)
-    loop2 = QEventLoop()
-    _QT.singleShot(350, loop2.quit)
-    loop2.exec()
+    _wait_until(lambda: circle.graphicsEffect() is None)
     check("指示器淡入后 effect 已清", circle.graphicsEffect() is None)
 
     # 8. 回审修：主按钮实色蓝底真渲染出来（不是样式表写了、实际被洗白）。
