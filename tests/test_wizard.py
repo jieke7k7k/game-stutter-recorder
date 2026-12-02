@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""向导版 v1.3.1 测试。
+"""向导版 v1.3.2 测试。
 
 跑法：python tests/test_wizard.py
 不依赖 PySide6（app_wizard 顶层不 import Qt，只有 GUI 路径才 import），
@@ -27,7 +27,7 @@ def check(name, cond, detail=""):
 
 def main():
     # 1. 版本
-    check("app_wizard 版本是 1.3.1", app_wizard.VERSION == "1.3.1", app_wizard.VERSION)
+    check("app_wizard 版本是 1.3.2", app_wizard.VERSION == "1.3.2", app_wizard.VERSION)
 
     # 1b. v1.3.1 回归：QLockFile.tryLock() 必须带超时参数。
     # PySide6（Qt6）的 tryLock(timeout) 无默认值，无参调用在 main() 里抛 TypeError，
