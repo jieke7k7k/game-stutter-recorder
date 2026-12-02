@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-游戏卡顿记录程序 向导版（v1.3.1）
+游戏卡顿记录程序 向导版（v1.3.2）
 ================================
 用户 2026-10-28 确认的向导单文件版，界面样品：
   workspace/your_files/界面样品-向导版-步骤1.png（浅色/深色）
@@ -48,7 +48,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import recorder
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 # 报告 HTML 里写的是 recorder.VERSION，这里改成向导版的版本号。
 # 直接跑 python recorder.py --analyze 生成的报告仍是 1.0.0-试用版，
 # 那是 Tkinter 版的版本号，不是 bug，三个版本共用一个核心文件。
@@ -1309,27 +1309,63 @@ class RecorderWindow:
         un_btn = QPushButton("卸载本程序…")
         un_btn.setObjectName("link")
         def _do_uninstall():
-            # 互查 P0-6 修：记录中先停进程不分析，分析中不许卸载。
+            # v1.3.2：先过共用文件夹守卫，不安全直接拦住、不弹确认框。
+            import uninstall as _un
+            ok, _reason = _un.check_uninstall_safe(self.base_dir)
+            if not ok:
+                from PySide6.QtWidgets import QMessageBox as _MB0
+                _MB0.warning(dialog, "不能在这里卸载", _reason)
+                return
+            # 分析进行中不许卸载；记录中先不拦，等用户点了确认再停。
             if getattr(self, "analyzing", False) or getattr(self, "analysis_thread", None) is not None:
                 from PySide6.QtWidgets import QMessageBox as _MB
                 _MB.warning(dialog, "分析进行中", "分析还没跑完，等分析完成再卸载。")
                 return
-            if getattr(self, "recording", False):
-                self.recording = False
-                try:
-                    self._stop_processes()
-                except Exception:
-                    pass
-            from PySide6.QtWidgets import QCheckBox, QDialog, QMessageBox, QVBoxLayout as _VL
+            from PySide6.QtWidgets import (QCheckBox, QDialog, QMessageBox,
+                                           QPlainTextEdit, QVBoxLayout as _VL)
             import tempfile, subprocess as _sp
             udlg = QDialog(dialog)
             udlg.setWindowTitle("卸载本程序")
             ul = _VL(udlg)
             ul.setContentsMargins(24, 20, 24, 20)
             ul.setSpacing(10)
-            ul.addWidget(QLabel("确定要卸载游戏卡顿记录吗？程序文件与设置会被删除。"))
+            ul.addWidget(QLabel("确定要卸载游戏卡顿记录吗？只会删除下面列出的本程序自己的文件，别的什么都不碰。"))
+            if getattr(self, "recording", False):
+                ul.addWidget(QLabel("正在记录中，点确认后会先停止记录再卸载。"))
             cb = QCheckBox("同时删除我的记录和报告（默认不勾，记录会保留）")
             ul.addWidget(cb)
+            # 只读清单：界面展示与批处理都从 uninstall_plan() 算，同一份事实来源。
+            plan_box = QPlainTextEdit()
+            plan_box.setReadOnly(True)
+            plan_box.setMinimumHeight(180)
+            ul.addWidget(plan_box)
+            def _refresh_plan_list():
+                try:
+                    _plan = _un.uninstall_plan(
+                        self.base_dir, self.base_dir / "Records",
+                        bool(cb.isChecked()),
+                        current_exe=Path(sys.executable).resolve() if getattr(sys, "frozen", False) else None)
+                except Exception as _e:
+                    # 记录路径被配坏时清单算不出来：框里明示原因，不让设置页崩掉。
+                    plan_box.setPlainText("无法生成卸载清单：%s" % _e)
+                    return
+                _lines = ["将删除："]
+                for _f in _plan["files_to_delete"]:
+                    _lines.append("  文件：" + _f)
+                for _d in _plan["dirs_to_delete"]:
+                    _lines.append("  文件夹：" + _d)
+                for _s in _plan["shortcuts_to_delete"]:
+                    _lines.append("  快捷方式：" + _s)
+                _lines.append("  注册表项：" + _plan["registry_key"])
+                _lines.append("  温度驱动：" + ("清除 WinRing0 服务"
+                                            if _plan["delete_driver"] else "不处理（无本程序安装标记）"))
+                if _plan["keep_paths"]:
+                    _lines.append("将保留：")
+                    for _k in _plan["keep_paths"]:
+                        _lines.append("  " + _k)
+                plan_box.setPlainText("\n".join(_lines))
+            cb.toggled.connect(_refresh_plan_list)
+            _refresh_plan_list()
             brow = QHBoxLayout()
             do_btn = QPushButton("卸载并删除程序")
             do_btn.setObjectName("primary")
@@ -1339,18 +1375,35 @@ class RecorderWindow:
             brow.addWidget(do_btn)
             ul.addLayout(brow)
             def _confirm_uninstall():
+                # v1.3.2 回审：确认瞬间再查一次分析状态（竞态：打开弹窗
+                # 后才开始分析，不能一边分析一边卸载）。
+                if getattr(self, "analyzing", False) or getattr(self, "analysis_thread", None) is not None:
+                    QMessageBox.warning(udlg, "分析进行中", "分析还没跑完，等分析完成再卸载。")
+                    return
                 try:
-                    import uninstall as _un
                     batch = Path(tempfile.gettempdir()) / "GameStutterRecorder-uninstall.bat"
-                    _un.write_uninstall_batch(self.base_dir, self.base_dir / "Records",
-                                              bool(cb.isChecked()), batch)
+                    _un.write_uninstall_batch(
+                        self.base_dir, self.base_dir / "Records",
+                        bool(cb.isChecked()), batch,
+                        current_exe=Path(sys.executable).resolve() if getattr(sys, "frozen", False) else None)
+                except Exception as e:
+                    QMessageBox.warning(udlg, "卸载失败", f"写卸载脚本失败：{e}")
+                    return
+                # 批处理写好后再停记录（v1.3.2：点了确认才停；写失败时录制不受影响）。
+                if getattr(self, "recording", False):
+                    self.recording = False
+                    try:
+                        self._stop_processes()
+                    except Exception:
+                        pass
+                try:
                     # 互查 P0-5 修：cmd /c + 列表传参，空格/中文路径不被拆断。
                     _kwargs = {}
                     if sys.platform == "win32" and hasattr(_sp, "CREATE_NO_WINDOW"):
                         _kwargs["creationflags"] = _sp.CREATE_NO_WINDOW
                     _sp.Popen(["cmd", "/c", str(batch)], shell=False, **_kwargs)
                 except Exception as e:
-                    QMessageBox.warning(udlg, "卸载失败", f"写卸载脚本失败：{e}")
+                    QMessageBox.warning(udlg, "卸载失败", f"启动卸载脚本失败：{e}")
                     return
                 udlg.accept()
                 dialog.accept()
