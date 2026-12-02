@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-游戏卡顿记录程序 向导版（v1.3.2）
+游戏卡顿记录程序 向导版（v1.4.0）
 ================================
 用户 2026-10-28 确认的向导单文件版，界面样品：
   workspace/your_files/界面样品-向导版-步骤1.png（浅色/深色）
@@ -48,7 +48,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import recorder
 
-VERSION = "1.3.2"
+VERSION = "1.4.0"
 # 报告 HTML 里写的是 recorder.VERSION，这里改成向导版的版本号。
 # 直接跑 python recorder.py --analyze 生成的报告仍是 1.0.0-试用版，
 # 那是 Tkinter 版的版本号，不是 bug，三个版本共用一个核心文件。
@@ -80,7 +80,7 @@ SYSTEM_PROCESSES = {
     "winlogon.exe", "services.exe", "lsass.exe", "svchost.exe",
     "dwm.exe", "explorer.exe", "taskhostw.exe", "sihost.exe",
     "ctfmon.exe", "searchhost.exe", "startmenuexperiencehost.exe",
-    "textinputhost.exe", "gamestutterrecorder.exe",
+    "textinputhost.exe", "gamestutterrecorder.exe", "presentmon.exe",
 }
 
 
@@ -140,6 +140,83 @@ def _base_name(name):
     return (name or "").replace("\\", "/").split("/")[-1].strip()
 
 
+def _is_excluded_process(name):
+    """是不是不该被当成游戏的进程：系统进程表 + 本程序自身 + PresentMon。
+
+    v1.4.0 修（真机识别不到游戏）：发版文件叫 GameStutterRecorder-1.3.1.exe
+    时，旧的精确比对 gamestutterrecorder.exe 认不出自己，向导一抢前台
+    就把自己当游戏选了。改成名字归一化比对：gamestutterrecorder 前缀
+    即视为自己（任意版本号后缀都算），另排除 presentmon.exe。
+    """
+    base = _base_name(name).lower()
+    if base in SYSTEM_PROCESSES:
+        return True
+    if base.startswith("gamestutterrecorder"):
+        return True
+    return False
+
+
+def _second_foreground_candidate(name):
+    """EnumWindows 回调里要不要把这个窗口的进程当成“身后的游戏”：
+    空名、系统进程（含 explorer / 搜索 / 开始菜单等 shell 窗口）
+    都跳过、继续往后找；只有疑似游戏的进程才截断枚举。
+    不跳过的话，Win10/11 上第一个可见窗口常常是资源管理器，
+    回调在第一个窗口就停了，永远走不到后面的游戏。"""
+    if not name:
+        return False
+    return not _is_excluded_process(name)
+
+
+def second_foreground_process_name():
+    """取前台窗口身后第一个可见窗口的进程 exe 名（Windows 专用）。
+
+    向导自己是前台时用：按 Z 序枚举顶层窗口，跳过自己的进程，
+    找身后那个窗口（一般就是游戏）。任何一步失败返回空字符串，
+    调用方回落到原来的进程列表逻辑，绝不抛异常。
+    非 Windows 直接返回空。
+    """
+    if sys.platform != "win32":
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        my_pid = kernel32.GetCurrentProcessId()
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def _cb(hwnd, _lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            if user32.IsIconic(hwnd):
+                return True
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if not pid.value or pid.value == my_pid:
+                return True
+            proc = kernel32.OpenProcess(0x1000, False, pid.value)
+            if not proc:
+                return True
+            try:
+                buf = ctypes.create_unicode_buffer(260)
+                size = wintypes.DWORD(260)
+                if kernel32.QueryFullProcessImageNameW(proc, 0, buf, ctypes.byref(size)):
+                    _name = _base_name(buf.value)
+                    if _second_foreground_candidate(_name):
+                        found.append(_name)
+                        return False  # 找到第一个疑似游戏的就停
+                    return True  # 系统窗口：不截断，继续往后找
+            finally:
+                kernel32.CloseHandle(proc)
+            return True
+
+        user32.EnumWindows(_cb, 0)
+        return found[0] if found else ""
+    except Exception:
+        return ""
+
+
 def foreground_process_name():
     """取当前前台窗口的进程 exe 名（Windows 专用，只取进程名，不读窗口标题、不注入）。
 
@@ -186,14 +263,14 @@ def choose_default_game(processes, foreground=None):
     比对用文件部分，列表里某天出现完整路径时过滤也不失效。
     """
     fg = _base_name(foreground)
-    if fg and fg.lower() not in SYSTEM_PROCESSES:
+    if fg and not _is_excluded_process(fg):
         for name in processes or []:
             if name and _base_name(name).lower() == fg.lower():
                 return name
     for name in processes or []:
         if not name:
             continue
-        if _base_name(name).lower() in SYSTEM_PROCESSES:
+        if _is_excluded_process(name):
             continue
         return name
     return ""
@@ -219,92 +296,18 @@ def resolve_presentmon_path(base_dir, bundled=None, settings_path=None):
     return None
 
 
-# ---------------------------------------------------------------- 深色 / 浅色主题（沿用 v1.1 的配色）
+# ---------------------------------------------------------------- 深色 / 浅色主题（v1.4.0：走 ui 包）
 
-LIGHT = {
-    "window": "#fafafa", "card": "#ffffff", "border": "#e4e4e7",
-    "text": "#18181b", "muted": "#71717a", "small": "#52525b",
-    "pill": "#f4f4f5", "primary_bg": "#18181b", "primary_fg": "#ffffff",
-    "input_bg": "#ffffff",
-}
-DARK = {
-    "window": "#18181b", "card": "#27272a", "border": "#3f3f46",
-    "text": "#fafafa", "muted": "#a1a1aa", "small": "#d4d4d8",
-    "pill": "#27272a", "primary_bg": "#fafafa", "primary_fg": "#18181b",
-    "input_bg": "#27272a",
-}
-
-
-def build_qss(t):
-    """根据主题字典拼 QSS，下拉仍用 Fusion 系统箭头，不用字母 v 冒充。"""
-    return f"""
-QWidget {{ background: {t['window']}; color: {t['text']};
-  font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; }}
-QFrame#card {{ background: {t['card']}; border: 1px solid {t['border']}; border-radius: 12px; }}
-QLabel {{ background: transparent; }}
-QLabel#muted {{ color: {t['muted']}; }}
-QLabel#small {{ color: {t['small']}; }}
-QLabel#pill {{ background: {t['pill']}; border-radius: 16px; padding: 8px 16px; }}
-QLineEdit, QComboBox {{ background: {t['input_bg']}; color: {t['text']};
-  border: 1px solid {t['border']}; border-radius: 8px; padding: 8px 10px; min-height: 28px; }}
-QComboBox::drop-down {{ border: none; width: 24px; }}
-QComboBox QLineEdit {{ border: none; background: transparent; }}
-QComboBox QAbstractItemView {{ background: {t['input_bg']}; color: {t['text']};
-  border: 1px solid {t['border']}; selection-background-color: {t['primary_bg']};
-  selection-color: {t['primary_fg']}; outline: 0; }}
-QComboBox:disabled {{ color: {t['muted']}; background: {t['pill']}; }}
-QPushButton#primary {{ background: {t['primary_bg']}; color: {t['primary_fg']};
-  border: none; border-radius: 10px; padding: 12px 20px; font-weight: 600; }}
-QPushButton#primary:disabled {{ background: {t['pill']}; color: {t['muted']}; }}
-QPushButton#secondary {{ background: {t['card']}; color: {t['text']};
-  border: 1px solid {t['border']}; border-radius: 8px; padding: 8px 14px; }}
-QPushButton#link {{ background: transparent; border: none; color: {t['text']};
-  text-decoration: underline; padding: 0px; text-align: left; }}
-QPushButton#link:disabled {{ color: {t['muted']}; text-decoration: none; }}
-QPushButton#toggle {{ background: transparent; color: {t['small']};
-  border: 1px solid {t['border']}; border-radius: 16px; padding: 6px 14px; }}
-"""
-
-
-def detect_system_dark():
-    """跟随系统。Qt 6.5+ 有 colorScheme，老版本没有就默认浅色，不崩溃。"""
-    try:
-        from PySide6.QtWidgets import QApplication
-        from PySide6.QtCore import Qt
-        scheme = QApplication.styleHints().colorScheme()
-        return scheme == Qt.ColorScheme.Dark
-    except Exception:
-        return False
-
-
-# v1.1 的 P0-1 修复原样保留：原注入 CSS 盖不住内联样式，
-# 深色下 #71717a 在 #27272a 上对比度只有约 3.1:1，必须用 !important 覆盖。
-DARK_CSS_FOR_REPORT = """<style>
-@media (prefers-color-scheme: dark) {
-  body { background: #18181b; color: #fafafa; }
-  .box, .conclusion { background: #27272a; border-color: #3f3f46; }
-  th { color: #a1a1aa; border-color: #3f3f46; }
-  td { border-color: #3f3f46; }
-  td[style] { color: #d4d4d8 !important; }
-  .muted { color: #a1a1aa; }
-  .conclusion { border-left-color: #fafafa; }
-}
-</style>
-"""
-
-
-def inject_report_dark_css(report_path):
-    """报告 HTML 追加深色媒体查询，失败静默跳过，不影响分析结果。"""
-    try:
-        p = Path(report_path)
-        text = p.read_text(encoding="utf-8")
-        if "prefers-color-scheme: dark" in text:
-            return
-        if "</head>" in text:
-            text = text.replace("</head>", DARK_CSS_FOR_REPORT + "</head>", 1)
-            p.write_text(text, encoding="utf-8")
-    except Exception:
-        pass
+# 主题唯一事实来源在 ui/tokens.py（g 冻结色值）与 ui/theme.py（QSS +
+# DWM 暗黑标题栏 + 报告深色注入）；这里只留同名 re-export，旧测试与
+# 旧调用方沿用的名字不断。本地不再留第二份色值，不漂移。
+from ui.tokens import LIGHT, DARK, SEMANTIC, MONO_FONT_FAMILY
+from ui.theme import (
+    build_qss,
+    detect_system_dark,
+    DARK_CSS_FOR_REPORT,
+    inject_report_dark_css,
+)
 
 
 # ---------------------------------------------------------------- 分析（后台线程跑，不碰任何 QWidget）
@@ -366,6 +369,121 @@ def lhm_snapshot(wrapper_path, timeout=5.0):
         return None
 
 
+def _build_chart_series(frame_series, sensors, events, temp_before=None, temp_after=None):
+    """纯函数：把抽稀帧序列 + 解析后传感器列表拼成报告曲线图数据（每条线 ≤600 点）。
+
+    只画真实采到的维度：某条线一个有效点都没有就进 missing，渲染层灰字标
+    “这一维没采到”，不编数据、不画平线。NaN 记 None（JSON null）。
+    CPU 温度录制中不采样，只传录前/录后快照值，渲染层只作文字标注。
+    frame_series 是 _do_analysis 里抽稀过的 [{'ft','fps','t'}]，t 是
+    全量帧上累加的真实时间（抽稀前已算好）；旧调用没传 t 时退回
+    逐点累加。sensors 是 recorder.parse_sensors() 的输出。
+    """
+    import math as _math
+
+    def _clean(v):
+        try:
+            f = float(v)
+        except Exception:
+            return None
+        if _math.isnan(f) or _math.isinf(f):
+            return None
+        return round(f, 1)
+
+    series = []
+    missing = []
+    duration = 0.0
+    # 帧线：FPS / 帧时间。时间优先用调用方算好的真实 t（_do_analysis
+    # 已在全量帧上累加再抽稀）；没有 t 的旧调用退回逐点累加。
+    if frame_series:
+        _t, _fps, _ft = [], [], []
+        _cum = 0.0
+        for f in frame_series:
+            try:
+                _ft_v = float(f.get("ft"))
+                _fps_v = float(f.get("fps"))
+            except Exception:
+                continue
+            if _math.isnan(_ft_v) or _ft_v <= 0:
+                continue
+            _tv = f.get("t")
+            try:
+                _tv = float(_tv) if _tv is not None else None
+            except Exception:
+                _tv = None
+            if _tv is None or _math.isnan(_tv):
+                _tv = _cum
+            _t.append(round(_tv, 2))
+            _fps.append(_clean(_fps_v))
+            _ft.append(_clean(_ft_v))
+            _cum = _tv + _ft_v / 1000.0
+        duration = max(duration, _cum)
+        if _t:
+            series.append({"key": "fps", "t": _t, "v": _fps})
+            series.append({"key": "ft", "t": _t, "v": _ft})
+    # 传感器线：每条线独立判定有效点，抽稀到 ≤600 点。
+    _sensor_map = [
+        ("gpu_load", "gpu_load"), ("vram", "vram_pct"), ("mem", "mem"),
+        ("gpu_temp", "gpu_temp"), ("cpu_perf", "pdh_cpu_perf"),
+        ("gpu_clock", "gpu_clock"), ("gpu_power", "gpu_power"),
+        ("disk_ms", "pdh_disk_sec"), ("faults", "pdh_faults"),
+    ]
+    if sensors:
+        _step = max(1, (len(sensors) + 599) // 600)
+        _rows = []
+        for s in sensors[::_step]:
+            try:
+                _el = float(s.get("elapsed"))
+            except Exception:
+                continue
+            if _math.isnan(_el):
+                continue
+            _rows.append(s)
+        if _rows:
+            _times = [round(float(s["elapsed"]), 2) for s in _rows]
+            duration = max(duration, max(_times))
+            for _key, _skey in _sensor_map:
+                _vals = []
+                for s in _rows:
+                    _raw = s.get(_skey)
+                    if _key == "disk_ms":
+                        try:
+                            _raw = float(_raw) * 1000.0
+                        except Exception:
+                            _raw = float("nan")
+                    _vals.append(_clean(_raw))
+                if any(v is not None for v in _vals):
+                    series.append({"key": _key, "t": _times, "v": _vals})
+                else:
+                    missing.append(_key)
+    _have = {s["key"] for s in series}
+    for _k in ("fps", "ft"):
+        if _k not in _have and _k not in missing:
+            missing.append(_k)
+    if not sensors:
+        for _key, _ in _sensor_map:
+            if _key not in missing:
+                missing.append(_key)
+    ev_markers = []
+    # 红点下标必须等于证据卡的渲染下标（严重度倒序，前 20 个），
+    # 不能用时间序——否则点红点会打开另一张卡。用 ui/report.py 的
+    # 同一份映射（渲染侧也用它），两边不可能再错位。
+    from ui.report import _top_event_card_index as _card_idx_fn
+    _card_idx, _ = _card_idx_fn(events or [])
+    for _i, _ev in enumerate(events or []):
+        try:
+            _t = float(_ev.get("approx_elapsed", 0) or 0)
+            _ft = float(_ev.get("max_ft", 0) or 0)
+        except Exception:
+            continue
+        ev_markers.append({"i": _card_idx.get(id(_ev)), "t": round(_t, 2), "ft": round(_ft, 1)})
+        duration = max(duration, _t)
+    return {"series": series, "missing": missing, "events": ev_markers,
+            "duration": round(duration, 2),
+            "temp_before": _clean(temp_before) if temp_before is not None else None,
+            "temp_after": _clean(temp_after) if temp_after is not None else None}
+
+
 def _do_analysis(frames_path, sensors_path, session_dir, game, started_iso, sensor_ok=True):
     """纯函数：解析、分析、生成报告、注入深色样式。
 
@@ -391,6 +509,7 @@ def _do_analysis(frames_path, sensors_path, session_dir, game, started_iso, sens
             sensors = None
     analysis = recorder.analyze_frames(frames, sensors)
     # v1.3 同游戏历史对比：先取上次同游戏，再存本局，最后拼对比句。
+    prev = None
     try:
         import history as _history
         records_dir = Path(session_dir).parent
@@ -401,7 +520,42 @@ def _do_analysis(frames_path, sensors_path, session_dir, game, started_iso, sens
             analysis["history_comparison"] = comp
     except Exception:
         pass
-    report = recorder.generate_report_html(session_dir, game, started_iso, analysis, has_timestamp=True)
+    # v1.4.0：时间轴要帧序列（抽稀到 ≤600 点），历史对比要上次同游戏摘要。
+    # 回审修：先在全量帧上累加真实 t、写进每一点，再抽稀——先抽稀
+    # 再累加会把时间轴压扁（2000 帧抽 4 倍后只剩 1/4 时长），曲线与
+    # 时间轴都对不上。时间轴与曲线图优先读 f["t"]。
+    _series = None
+    try:
+        _timed = []
+        _cum = 0.0
+        for _f in frames:
+            _timed.append({"ft": _f["ft"], "fps": _f["fps"], "t": round(_cum, 2)})
+            _cum += _f["ft"] / 1000.0
+        _step = max(1, (len(_timed) + 599) // 600)
+        _series = _timed[::_step]
+    except Exception:
+        _series = None
+    # v1.3 LHM 快照：录前/录后各一次，只读 CPU 一路，录制中不跑。
+    # 提前读：曲线图的 CPU 温度只作快照标注，摘要里也复用同一份值。
+    _temp_before = _temp_after = None
+    try:
+        import json as _json
+        _bf = Path(session_dir) / "lhm_before.json"
+        _af = Path(session_dir) / "lhm_after.json"
+        if _bf.exists():
+            _before = _json.loads(_bf.read_text(encoding="utf-8"))
+            if isinstance(_before, dict) and _before.get("temp_c") is not None:
+                _temp_before = float(_before["temp_c"])
+        if _af.exists():
+            _after = _json.loads(_af.read_text(encoding="utf-8"))
+            if isinstance(_after, dict) and _after.get("temp_c") is not None:
+                _temp_after = float(_after["temp_c"])
+    except Exception:
+        pass
+    _chart = _build_chart_series(_series, sensors, analysis.get("events"),
+                                 temp_before=_temp_before, temp_after=_temp_after)
+    report = recorder.generate_report_html(session_dir, game, started_iso, analysis, has_timestamp=True,
+                                           frames=_series, previous=prev, chart=_chart)
     inject_report_dark_css(report)
     main, note = recorder.main_conclusion(analysis, has_timestamp=True)
     summary = (f"帧数 {analysis['frame_count']} · 平均 FPS {recorder.fmt(analysis['avg_fps'])} · "
@@ -411,47 +565,57 @@ def _do_analysis(frames_path, sensors_path, session_dir, game, started_iso, sens
     if analysis.get("history_comparison"):
         summary += (f" · {analysis['history_comparison']}"
                     "（画质/分辨率若改过，仅供参考）")
-    # v1.3 LHM 快照：录前/录后各一次，只读 CPU 一路，录制中不跑。
-    try:
-        import json as _json
-        _before = _after = None
-        _bf = Path(session_dir) / "lhm_before.json"
-        _af = Path(session_dir) / "lhm_after.json"
-        if _bf.exists():
-            _before = _json.loads(_bf.read_text(encoding="utf-8"))
-        if _af.exists():
-            _after = _json.loads(_af.read_text(encoding="utf-8"))
-        _parts = []
-        if isinstance(_before, dict) and _before.get("temp_c") is not None:
-            _parts.append(f"录前 {_before['temp_c']:.0f}℃")
-        if isinstance(_after, dict) and _after.get("temp_c") is not None:
-            _parts.append(f"录后 {_after['temp_c']:.0f}℃")
-        if _parts:
-            summary += " · CPU 温度（LHM 仅 CPU 一路）：" + "、".join(_parts)
-    except Exception:
-        pass
+    _parts = []
+    if _temp_before is not None:
+        _parts.append(f"录前 {_temp_before:.0f}℃")
+    if _temp_after is not None:
+        _parts.append(f"录后 {_temp_after:.0f}℃")
+    if _parts:
+        summary += " · CPU 温度（LHM 仅 CPU 一路）：" + "、".join(_parts)
     return report, main, summary
 
 
 # ---------------------------------------------------------------- 全局热键 F9（仅 Windows）
 
-def _install_hotkey(window, app, callback):
-    """用 Windows RegisterHotKey 注册 F9，返回 (是否成功, 注销函数)。
+# 热键可改的键：F1–F12、字母、数字（单键，不支持组合键）。
+# 键是 Qt.Key 的整数值（字母/数字就是 ASCII 码，F1–F12 是 Qt 固定值
+# 0x01000030–0x0100003B），值是 (Windows 虚拟键码, 显示名)。
+HOTKEY_KEYS = {
+    **{0x01000030 + i: (0x70 + i, f"F{i + 1}") for i in range(12)},
+    **{0x41 + i: (0x41 + i, chr(0x41 + i)) for i in range(26)},
+    **{0x30 + i: (0x30 + i, chr(0x30 + i)) for i in range(10)},
+}
+DEFAULT_HOTKEY_VK = 0x78  # F9
+DEFAULT_HOTKEY_NAME = "F9"
 
-    只注册 F9 一个键，不轮询键盘、不记录别的按键。失败时返回 False，
-    调用方只改提示文案，不弹窗，按钮流程照常可用。
+
+def vk_name_for_qt_key(qt_key):
+    """Qt 按键整数值 → (Windows 虚拟键码, 显示名)，不在可改范围返回 None。
+
+    纯函数，可单测，不依赖 Qt。
+    """
+    try:
+        return HOTKEY_KEYS.get(int(qt_key))
+    except Exception:
+        return None
+
+
+def _install_hotkey(window, app, callback, vk=DEFAULT_HOTKEY_VK, vk_name=DEFAULT_HOTKEY_NAME):
+    """用 Windows RegisterHotKey 注册开始/停止热键，返回 (是否成功, 注销函数, 失败原因)。
+
+    只注册一个键，不轮询键盘、不记录别的按键。失败原因返回字符串，
+    调用方必须在界面上明写（v1.4.0：注册失败绝不静默）。
     非 Windows 平台直接返回 False，不做任何事。
     注销函数可重复调用，不会重复注销报错。
     """
     if sys.platform != "win32":
-        return False, (lambda: None)
+        return False, (lambda: None), "当前系统不是 Windows"
     try:
         import ctypes
         from ctypes import wintypes
         from PySide6.QtCore import QAbstractNativeEventFilter
 
         HOTKEY_ID = 9001
-        VK_F9 = 0x78
         WM_HOTKEY = 0x0312
 
         class _Msg(ctypes.Structure):
@@ -471,7 +635,11 @@ def _install_hotkey(window, app, callback):
                 if eventType not in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
                     return False, 0
                 try:
-                    msg = ctypes.cast(message, ctypes.POINTER(_Msg)).contents
+                    # v1.4.0 修（真机 F9 没反应）：PySide6 传进来的 message
+                    # 是 shiboken6.VoidPtr，直接 cast 会抛 TypeError，被下面
+                    # 的 except 吞掉后热键悄悄失效；先 int(message) 取地址
+                    # 再转指针，F9 才能真正触发。
+                    msg = ctypes.cast(int(message), ctypes.POINTER(_Msg)).contents
                     if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
                         self.cb()
                         return True, 0
@@ -481,8 +649,8 @@ def _install_hotkey(window, app, callback):
 
         user32 = ctypes.windll.user32
         hwnd = int(window.winId())
-        if not user32.RegisterHotKey(hwnd, HOTKEY_ID, 0, VK_F9):
-            return False, (lambda: None)
+        if not user32.RegisterHotKey(hwnd, HOTKEY_ID, 0, vk):
+            return False, (lambda: None), f"{vk_name} 已被其他程序占用"
         filt = _Filter(callback)
         app.installNativeEventFilter(filt)
         state = {"done": False}
@@ -500,9 +668,9 @@ def _install_hotkey(window, app, callback):
             except Exception:
                 pass
 
-        return True, uninstall
-    except Exception:
-        return False, (lambda: None)
+        return True, uninstall, ""
+    except Exception as e:
+        return False, (lambda: None), f"注册热键失败：{e}"
 
 
 # ---------------------------------------------------------------- Qt 主界面（向导）
@@ -514,11 +682,20 @@ class _MainWindow:
     事件分发调用，关窗口时就不会停 PresentMon，会留孤儿进程，
     所以这里必须用真正的子类（v1.1 踩过的坑）。
     """
-    def __new__(cls, on_close):
+    def __new__(cls, on_close, on_state_change=None):
         from PySide6.QtWidgets import QMainWindow
+        from PySide6.QtCore import QEvent
         class _W(QMainWindow):
             def closeEvent(self, event):
                 on_close(event)
+            def changeEvent(self, event):
+                # v1.4.0：窗口最小化/恢复时通知静默管理器停/恢复呼吸点。
+                if event.type() == QEvent.WindowStateChange and on_state_change is not None:
+                    try:
+                        on_state_change(self.isMinimized())
+                    except Exception:
+                        pass
+                super().changeEvent(event)
         return _W()
 
 
@@ -553,23 +730,42 @@ class RecorderWindow:
         self._pm_exit_noted = False
         self.hotkey_available = False
         self._hotkey_uninstall = lambda: None
+        # v1.4.0：热键可改，默认 F9；键码与显示名存 QSettings。
+        try:
+            self.hotkey_vk = int(self.settings.value("hotkey_vk", DEFAULT_HOTKEY_VK) or DEFAULT_HOTKEY_VK)
+        except Exception:
+            self.hotkey_vk = DEFAULT_HOTKEY_VK
+        self.hotkey_name = self.settings.value("hotkey_name", DEFAULT_HOTKEY_NAME) or DEFAULT_HOTKEY_NAME
+        self.hotkey_error = ""
 
-        self.window = _MainWindow(self._on_close)
+        self.window = _MainWindow(self._on_close, self._on_minimized)
         self.window.setWindowTitle(f"游戏卡顿记录 {VERSION}")
-        self.window.setFixedSize(700, 800)
+        # v1.4.0：窗口可拉大小（v1.3.2 的 setFixedSize 让边框明明显示
+        # 可拉、实际拉不动）；最小尺寸保底，布局随窗口拉伸。
+        self.window.setMinimumSize(680, 780)
+        self.window.resize(720, 860)
 
         central = QWidget()
-        central.setStyleSheet("background: transparent;")
+        central.setObjectName("central")
+        # 回审修：无作用域的 background: transparent 会沿 QSS 级联
+        # 盖掉子控件的背景——开始记录主按钮的实色蓝底就是这么被洗掉的
+        # （浅色下白字贴白卡，按钮看不见）。只对本控件本身透明。
+        central.setStyleSheet("#central { background: transparent; }")
         self.window.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(32, 24, 32, 24)
+        root.setContentsMargins(24, 20, 24, 20)
         root.setSpacing(16)
 
         # 标题行：任务标题 + 主题切换
         title_row = QHBoxLayout()
         heading = QLabel("记录一次卡顿")
-        heading.setStyleSheet("font-size: 22px; font-weight: 700;")
+        heading.setStyleSheet("font-size: 24px; font-weight: 600;")
         title_row.addWidget(heading)
+        # v1.4.0：待机呼吸点（绿点，仅待机可见；录制/最小化时停）。
+        self.idle_dot = QLabel("●")
+        self.idle_dot.setStyleSheet(f"font-size: 14px; color: {SEMANTIC['normal']};")
+        self.idle_dot.setToolTip("待机中")
+        title_row.addWidget(self.idle_dot)
         title_row.addStretch()
         self.theme_btn = QPushButton()
         self.theme_btn.setObjectName("toggle")
@@ -612,20 +808,22 @@ class RecorderWindow:
         card = QFrame()
         card.setObjectName("card")
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(32, 24, 32, 24)
-        card_layout.setSpacing(10)
+        card_layout.setContentsMargins(24, 20, 24, 20)
+        card_layout.setSpacing(12)
         self.stack = QStackedWidget()
-        self.stack.setStyleSheet("background: transparent;")
+        self.stack.setObjectName("stack")
+        self.stack.setStyleSheet("#stack { background: transparent; }")
         card_layout.addWidget(self.stack)
 
         # ---- 第 1 页：打开游戏 ----
         page1 = QWidget()
-        page1.setStyleSheet("background: transparent;")
+        page1.setObjectName("page1")
+        page1.setStyleSheet("#page1 { background: transparent; }")
         p1 = QVBoxLayout(page1)
         p1.setContentsMargins(0, 0, 0, 0)
         p1.setSpacing(10)
         t1 = QLabel("先打开你的游戏")
-        t1.setStyleSheet("font-size: 19px; font-weight: 700;")
+        t1.setStyleSheet("font-size: 20px; font-weight: 600;")
         p1.addWidget(t1)
         s1 = QLabel("程序会自动找到正在运行的游戏，选好就能开始。")
         s1.setObjectName("muted")
@@ -665,7 +863,8 @@ class RecorderWindow:
 
         # ---- 第 2 页：正在记录 ----
         page2 = QWidget()
-        page2.setStyleSheet("background: transparent;")
+        page2.setObjectName("page2")
+        page2.setStyleSheet("#page2 { background: transparent; }")
         p2 = QVBoxLayout(page2)
         p2.setContentsMargins(0, 0, 0, 0)
         p2.setSpacing(10)
@@ -673,7 +872,8 @@ class RecorderWindow:
         self.status_pill.setObjectName("pill")
         p2.addWidget(self.status_pill)
         self.elapsed_label = QLabel("已记录 00:00")
-        self.elapsed_label.setStyleSheet("font-size: 28px; font-weight: 700;")
+        self.elapsed_label.setStyleSheet(
+            f"font-size: 28px; font-weight: 700; font-family: {MONO_FONT_FAMILY};")
         p2.addWidget(self.elapsed_label)
         self.recording_game_label = QLabel("")
         self.recording_game_label.setObjectName("muted")
@@ -694,15 +894,16 @@ class RecorderWindow:
 
         # ---- 第 3 页：停止看报告 ----
         page3 = QWidget()
-        page3.setStyleSheet("background: transparent;")
+        page3.setObjectName("page3")
+        page3.setStyleSheet("#page3 { background: transparent; }")
         p3 = QVBoxLayout(page3)
         p3.setContentsMargins(0, 0, 0, 0)
         p3.setSpacing(10)
         t3 = QLabel("分析完了")
-        t3.setStyleSheet("font-size: 19px; font-weight: 700;")
+        t3.setStyleSheet("font-size: 20px; font-weight: 600;")
         p3.addWidget(t3)
         self.conclusion_label = QLabel("")
-        self.conclusion_label.setStyleSheet("font-size: 17px; font-weight: 700;")
+        self.conclusion_label.setStyleSheet("font-size: 17px; font-weight: 600;")
         self.conclusion_label.setWordWrap(True)
         p3.addWidget(self.conclusion_label)
         self.summary_label = QLabel("")
@@ -739,6 +940,12 @@ class RecorderWindow:
         self.timer.setInterval(1000)
         self.timer.timeout.connect(self._tick)
 
+        # v1.4.0：呼吸点与静默管理器（_refresh_all 里会用到，先建好）。
+        from ui import animations as _anim
+        self._breathing_dot = _anim.BreathingDot(self.idle_dot)
+        self._silence = _anim.SilenceManager(self._breathing_dot)
+        self._step_states = [None, None, None]
+
         # 进程列表等窗口先显示出来再刷新，不要在 show 之前同步跑 tasklist 白屏（v1.1 的坑）。
         QTimer.singleShot(0, self.refresh_processes)
         self._apply_theme()
@@ -756,6 +963,13 @@ class RecorderWindow:
         t = DARK if self.dark else LIGHT
         self.app.setStyleSheet(build_qss(t))
         self.theme_btn.setText("浅色" if self.dark else "深色")
+        # v1.4.0：DWM 沉浸式暗黑标题栏，跟随主题切（Windows 才有，
+        # 失败静默；Linux 截不到标题栏，须真机目视确认）。
+        try:
+            from ui.theme import apply_dark_title_bar
+            apply_dark_title_bar(self.window, self.dark)
+        except Exception:
+            pass
         self._refresh_steps()
 
     def _toggle_theme(self):
@@ -794,14 +1008,38 @@ class RecorderWindow:
             line.setStyleSheet(f"background: {t['border']}; border: none;")
 
     def _f9_note(self, verb):
-        """热键提示：注册失败时不写 F9，改写按钮操作，避免误导。"""
+        """热键提示：注册失败时不写热键名、改写按钮操作，避免误导；
+        v1.4.0：失败原因明写在提示里，绝不静默。"""
         if self.hotkey_available:
-            return f"按 F9 {verb}，不用切出来"
-        return "热键 F9 不可用（被占用），请切回程序点按钮"
+            return f"按 {self.hotkey_name} {verb}，不用切出来"
+        if self.hotkey_error:
+            return f"热键{self.hotkey_name}不可用（{self.hotkey_error}），请切回程序点按钮"
+        return f"热键{self.hotkey_name}不可用，请切回程序点按钮"
+
+    def _on_minimized(self, minimized):
+        """窗口最小化/恢复：静默管理器停/恢复呼吸点。"""
+        if hasattr(self, "_silence"):
+            self._silence.set_minimized(minimized)
 
     def _refresh_all(self):
-        self.stack.setCurrentIndex(self.step - 1)
+        # v1.4.0：切步 220ms 淡入 + 12px 滑入（OutCubic）；初次显示时
+        # 窗口还不可见，animate_page_change 会直接切页，不启动画。
+        from ui import animations as _anim
+        _new = self.step - 1
+        if self.stack.currentIndex() != _new:
+            _anim.animate_page_change(self.stack, _new, forward=_new > self.stack.currentIndex())
+        _prev_states = getattr(self, "_step_states", [None, None, None])
+        _states = ["done" if i < self.step - 1 else
+                   ("current" if i == self.step - 1 else "todo") for i in range(3)]
+        self._step_states = _states
         self._refresh_steps()
+        for _i in range(3):
+            if _prev_states[_i] is not None and _prev_states[_i] != _states[_i]:
+                _anim.fade_in(self.step_circles[_i])
+        # 呼吸点只在待机（非记录中）可见；录制时停（静默规则）。
+        self.idle_dot.setVisible(self.step != 2)
+        self._silence.set_dot_visible(self.step != 2)
+        self._silence.set_recording(self.recording)
         if self.step == 1:
             if is_admin_user():
                 self.admin_label.setText("管理员模式 · 温度与硬盘数据可用")
@@ -846,11 +1084,50 @@ class RecorderWindow:
                 QTimer.singleShot(0, lambda: self._primary_clicked(force=True))
 
     def install_hotkey(self):
-        """窗口显示后再注册热键（需要窗口句柄），失败只改提示，不弹窗。"""
-        ok, uninstall = _install_hotkey(self.window, self.app, self._hotkey_pressed)
+        """窗口显示后再注册热键（需要窗口句柄）。
+
+        v1.4.0：注册失败不再只改一句提示就完事——失败原因记下来，
+        主界面提示 + 设置页热键行都会明写，绝不静默。
+        """
+        ok, uninstall, reason = _install_hotkey(
+            self.window, self.app, self._hotkey_pressed,
+            vk=self.hotkey_vk, vk_name=self.hotkey_name)
         self.hotkey_available = ok
+        self.hotkey_error = reason
         self._hotkey_uninstall = uninstall
         self._refresh_all()
+
+    def change_hotkey(self, vk, vk_name):
+        """改热键：先注销旧的，再注册新的；新键被占时恢复旧键并返回失败原因。
+
+        返回 (是否成功, 失败原因字符串)。新键与旧键相同时直接返回成功。
+        """
+        if vk == self.hotkey_vk:
+            return True, ""
+        try:
+            self._hotkey_uninstall()
+        except Exception:
+            pass
+        ok, uninstall, reason = _install_hotkey(
+            self.window, self.app, self._hotkey_pressed, vk=vk, vk_name=vk_name)
+        if ok:
+            self.hotkey_vk = vk
+            self.hotkey_name = vk_name
+            self.hotkey_available = True
+            self.hotkey_error = ""
+            self.settings.setValue("hotkey_vk", vk)
+            self.settings.setValue("hotkey_name", vk_name)
+        else:
+            # 新键被占：恢复旧键，失败原因留给设置页明示。
+            ok2, uninstall2, _r2 = _install_hotkey(
+                self.window, self.app, self._hotkey_pressed,
+                vk=self.hotkey_vk, vk_name=self.hotkey_name)
+            self.hotkey_available = ok2
+            uninstall = uninstall2
+            self.hotkey_error = reason
+        self._hotkey_uninstall = uninstall
+        self._refresh_all()
+        return ok, reason
 
     def _hotkey_pressed(self):
         """F9 回调：只在步骤 1（已选游戏）和步骤 2（记录中）起作用，
@@ -858,6 +1135,11 @@ class RecorderWindow:
         互查 v1.2 修：不在原生事件过滤器的调用栈里直接做事（可能弹
         模态框重入事件循环），只做状态判断，动作排到主循环再跑。"""
         if self.analyzing:
+            return
+        # v1.4.0：设置/说明等模态弹窗打开时忽略热键，避免在弹窗里
+        # 改键时误触开始/停止。
+        from PySide6.QtWidgets import QApplication as _QA2
+        if _QA2.activeModalWidget() is not None:
             return
         from PySide6.QtCore import QTimer
         if self.step == 1:
@@ -886,11 +1168,19 @@ class RecorderWindow:
         if current:
             self.game_combo.setCurrentText(current)
         elif self.step == 1 and not self.recording:
-            default = choose_default_game(procs, foreground_process_name())
+            fg = foreground_process_name()
+            if fg and _is_excluded_process(fg):
+                # 前台是向导自己：改取身后的窗口进程（一般就是游戏），
+                # 不再把自己当成游戏选中（v1.4.0 修）。
+                fg = second_foreground_process_name()
+            default = choose_default_game(procs, fg)
             if default:
                 self.game_combo.setCurrentText(default)
             else:
                 self.game_combo.setCurrentText("")
+                if procs:
+                    # 实在找不到可信游戏时明写，不再悄悄选错。
+                    self.note_label.setText("没识别到游戏：先把游戏打开，再点刷新列表。")
         if not procs and self.step == 1 and not self.recording:
             self.note_label.setText("进程列表读取失败，可手动输入游戏 exe 名。")
 
@@ -1216,13 +1506,18 @@ class RecorderWindow:
     # -- 设置（PresentMon 路径平时只在这里，不摆主界面） -----------------------
     def _open_settings(self):
         from PySide6.QtWidgets import (
-            QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-            QPushButton, QVBoxLayout,
+            QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
+            QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
         )
         dialog = QDialog(self.window)
         dialog.setWindowTitle("设置")
         dialog.setModal(True)
-        layout = QVBoxLayout(dialog)
+        dialog.setMinimumSize(600, 640)
+        # 回审修：设置内容多、说明段长，旧版无滚动区，窄窗下说明文字
+        # 会在右缘被裁断。内容放滚动区里（可滚到底），底部按钮行
+        # 留在滚动区外常驻。
+        content = QWidget()
+        layout = QVBoxLayout(content)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(10)
 
@@ -1296,6 +1591,115 @@ class RecorderWindow:
         admin_btn.clicked.connect(_toggle_admin)
         layout.addWidget(admin_btn)
 
+        # ---- 外观（v1.4.0：跟随系统 / 浅色 / 深色，设置里可改）----
+        theme_label = QLabel("外观")
+        theme_label.setStyleSheet("font-weight: 700;")
+        layout.addWidget(theme_label)
+        theme_row = QHBoxLayout()
+        theme_combo = QComboBox()
+        theme_combo.addItems(["跟随系统", "浅色", "深色"])
+        theme_combo.setCurrentText(
+            {"system": "跟随系统", "light": "浅色", "dark": "深色"}.get(self.theme_mode, "跟随系统"))
+
+        def _apply_theme_mode(text):
+            self.theme_mode = {"跟随系统": "system", "浅色": "light", "深色": "dark"}[text]
+            self.settings.setValue("theme", self.theme_mode)
+            self.dark = self._resolve_dark()
+            self._apply_theme()
+
+        theme_combo.currentTextChanged.connect(_apply_theme_mode)
+        theme_row.addWidget(theme_combo, 1)
+        layout.addLayout(theme_row)
+
+        # ---- 开始/停止热键（v1.4.0：可改键，默认 F9）----
+        hk_label = QLabel("开始/停止热键")
+        hk_label.setStyleSheet("font-weight: 700;")
+        layout.addWidget(hk_label)
+        hk_note = QLabel("游戏里按一下就能开始或停止，不用切出来。"
+                         "只支持单键（F1–F12、字母、数字），不支持组合键。")
+        hk_note.setObjectName("small")
+        hk_note.setWordWrap(True)
+        layout.addWidget(hk_note)
+        hk_row = QHBoxLayout()
+        hk_status = QLabel(f"当前热键：{self.hotkey_name}")
+        if self.hotkey_error:
+            hk_status.setText(f"当前热键：{self.hotkey_name}（{self.hotkey_error}）")
+        hk_row.addWidget(hk_status, 1)
+        hk_btn = QPushButton("更改热键…")
+        hk_btn.setObjectName("secondary")
+        hk_row.addWidget(hk_btn)
+        layout.addLayout(hk_row)
+        # 改键捕获：点按钮后抓下一次按键（装在 QApplication 上才抓得到，
+        # 只装在对话框上抓不到焦点在按钮上的按键）。
+        from PySide6.QtCore import QObject as _QO, QEvent as _QE, Qt as _Qt
+
+        class _CaptureFilter(_QO):
+            def __init__(self, parent):
+                super().__init__(parent)
+                self.capturing = False
+
+            def eventFilter(self, obj, event):
+                if self.capturing and event.type() == _QE.KeyPress:
+                    # 回审修：带修饰键的组合键不算单键——放过按键、继续等；
+                    # 否则按 Ctrl+F9 会被当成 F9 记下来，运行时行为不一致。
+                    if event.modifiers() != _Qt.NoModifier:
+                        return False
+                    key = event.key()
+                    if key == _Qt.Key_Escape:
+                        self.capturing = False
+                        _hk_done(None)
+                        return True
+                    got = vk_name_for_qt_key(int(key))
+                    if got is not None:
+                        self.capturing = False
+                        _hk_done(got)
+                    return True
+                return False
+
+        _cap = _CaptureFilter(dialog)
+        _app = QApplication.instance()
+
+        def _hk_done(got):
+            try:
+                _app.removeEventFilter(_cap)
+            except Exception:
+                pass
+            hk_btn.setText("更改热键…")
+            if got is None:
+                return
+            vk, name = got
+            ok, reason = self.change_hotkey(vk, name)
+            if ok:
+                hk_status.setText(f"当前热键：{name}")
+            else:
+                hk_status.setText(f"改键失败：{reason}，仍用旧键 {self.hotkey_name}")
+
+        def _hk_start_capture():
+            _cap.capturing = True
+            _app.installEventFilter(_cap)
+            hk_btn.setText("请按一下新键（Esc 取消）…")
+
+        hk_btn.clicked.connect(_hk_start_capture)
+
+        def _hk_cleanup():
+            _cap.capturing = False
+            try:
+                _app.removeEventFilter(_cap)
+            except Exception:
+                pass
+
+        dialog.finished.connect(_hk_cleanup)
+
+        # ---- 使用说明（v1.4.0：首次启动显示一次，设置里可重看）----
+        intro_label = QLabel("使用说明")
+        intro_label.setStyleSheet("font-weight: 700;")
+        layout.addWidget(intro_label)
+        intro_btn = QPushButton("查看使用说明")
+        intro_btn.setObjectName("secondary")
+        intro_btn.clicked.connect(
+            lambda: show_intro_dialog(dialog, self.settings, self.hotkey_name))
+        layout.addWidget(intro_btn)
+
         # ---- 卸载本程序（v1.3，高危操作，按钮写清动作，不用“是/否”）----
         un_label = QLabel("卸载本程序")
         un_label.setStyleSheet("font-weight: 700;")
@@ -1357,6 +1761,8 @@ class RecorderWindow:
                 for _s in _plan["shortcuts_to_delete"]:
                     _lines.append("  快捷方式：" + _s)
                 _lines.append("  注册表项：" + _plan["registry_key"])
+                for _ik in _plan.get("inno_uninstall_keys") or []:
+                    _lines.append("  安装程序卸载项：" + _ik)
                 _lines.append("  温度驱动：" + ("清除 WinRing0 服务"
                                             if _plan["delete_driver"] else "不处理（无本程序安装标记）"))
                 if _plan["keep_paths"]:
@@ -1369,6 +1775,9 @@ class RecorderWindow:
             brow = QHBoxLayout()
             do_btn = QPushButton("卸载并删除程序")
             do_btn.setObjectName("primary")
+            # 回审修：主按钮圆角 24 要求高 48 才是胶囊；没给最小高度
+            # 时按钮只有约 36 高，圆角超出一半高会退化成直角。
+            do_btn.setMinimumHeight(48)
             cancel2 = QPushButton("取消")
             cancel2.setObjectName("secondary")
             brow.addWidget(cancel2)
@@ -1424,11 +1833,24 @@ class RecorderWindow:
         btn_row.addStretch()
         save_btn = QPushButton("保存")
         save_btn.setObjectName("primary")
+        # 回审修：与向导主按钮同高 48，否则圆角 24 超出一半高、
+        # 设置页的“保存”会退化成直角（预览图实测）。
+        save_btn.setMinimumHeight(48)
         cancel_btn = QPushButton("取消")
         cancel_btn.setObjectName("secondary")
         btn_row.addWidget(cancel_btn)
         btn_row.addWidget(save_btn)
-        layout.addLayout(btn_row)
+        # 内容进滚动区，按钮行留在外面常驻（见本函数开头的回审修注释）。
+        scroll = QScrollArea(dialog)
+        scroll.setWidget(content)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        outer = QVBoxLayout(dialog)
+        # 按钮行与内容区左右对齐（24px），底部留 20px，按钮不贴边。
+        outer.setContentsMargins(24, 0, 24, 20)
+        outer.setSpacing(12)
+        outer.addWidget(scroll, 1)
+        outer.addLayout(btn_row)
 
         def save():
             from PySide6.QtWidgets import QMessageBox
@@ -1452,6 +1874,53 @@ class RecorderWindow:
         save_btn.clicked.connect(save)
         cancel_btn.clicked.connect(dialog.reject)
         dialog.exec()
+
+
+def show_intro_dialog(parent, settings, hotkey_name="F9"):
+    """首次启动说明页：这软件是干嘛的、三步怎么用、热键、管理员提示。
+
+    勾选“下次不再显示”后写 intro_shown=True，以后启动不再弹；
+    设置里“查看使用说明”可随时重看。全部中文。
+    """
+    from PySide6.QtWidgets import QCheckBox, QDialog, QLabel, QPushButton, QVBoxLayout
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("欢迎使用游戏卡顿记录")
+    dialog.setModal(True)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(28, 24, 28, 24)
+    layout.setSpacing(12)
+    title = QLabel("录一次，就知道卡在哪")
+    title.setStyleSheet("font-size: 20px; font-weight: 600;")
+    layout.addWidget(title)
+    body = QLabel(
+        "这个程序帮你录下玩游戏时的每一帧，再告诉你卡顿最可能是什么原因。\n\n"
+        "三步就够：\n"
+        "1. 先打开你的游戏，程序会自动找到它；\n"
+        "2. 点“开始记录”，去玩，卡了也不用停；\n"
+        "3. 点“停止并分析”，第一句话就是最可能的结论，证据在后面。\n\n"
+        f"游戏里按 {hotkey_name} 也能开始或停止，不用切出来（设置里可改键）。\n"
+        "温度与硬盘数据需要管理员权限：首次运行会问一次，之后默认提权；"
+        "在 Windows 确认框里拒绝也没关系，当次降级运行，不会崩溃。")
+    body.setWordWrap(True)
+    layout.addWidget(body)
+    never = QCheckBox("下次不再显示")
+    never.setChecked(True)
+    layout.addWidget(never)
+    ok_btn = QPushButton("开始使用")
+    ok_btn.setObjectName("primary")
+    ok_btn.setMinimumHeight(48)
+    layout.addWidget(ok_btn)
+
+    def _done():
+        if never.isChecked():
+            try:
+                settings.setValue("intro_shown", True)
+            except Exception:
+                pass
+        dialog.accept()
+
+    ok_btn.clicked.connect(_done)
+    dialog.exec()
 
 
 def _ensure_stdout():
@@ -1563,7 +2032,15 @@ def main():
                 return
     win = RecorderWindow(app)
     win.window.show()
-    # 窗口显示后再注册热键（需要窗口句柄），失败只改提示，不弹窗。
+    # v1.4.0：首次启动显示说明页（只一次，设置里可重看）。
+    try:
+        from PySide6.QtCore import QSettings as _QS2
+        _st2 = _QS2("XiaoMa", "GameStutterRecorder")
+        if _st2.value("intro_shown", False) not in (True, "true", "True"):
+            show_intro_dialog(win.window, _st2, win.hotkey_name)
+    except Exception:
+        pass
+    # 窗口显示后再注册热键（需要窗口句柄），失败原因会明写在界面上。
     win.install_hotkey()
     sys.exit(app.exec())
 
