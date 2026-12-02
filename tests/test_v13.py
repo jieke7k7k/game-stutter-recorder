@@ -76,16 +76,19 @@ def main():
         check("对比句：卡顿少了", "少了 2 次" in history.comparison_sentence(cur, prev),
               history.comparison_sentence(cur, prev))
 
-    # 8. 卸载清单：默认保留记录，全部删除才删记录；驱动标记决定是否清驱动
+    # 8. 卸载清单（v1.3.2：白名单 + 守卫；旧 3 元组已改为结构化 plan dict）：
+    # 默认保留记录，全部删除才删记录；驱动标记决定是否清驱动
     with tempfile.TemporaryDirectory() as td:
         app_dir = Path(td) / "app"
         rec_dir = app_dir / "Records"
         app_dir.mkdir(parents=True)
-        delete, keep, _checks = uninstall.uninstall_plan(app_dir, rec_dir, delete_records=False)
-        check("默认保留记录", str(rec_dir) in keep and str(rec_dir) not in delete)
-        delete2, _k2, _c2 = uninstall.uninstall_plan(app_dir, rec_dir, delete_records=True)
-        check("全部删除才删记录", str(rec_dir) in delete2)
-        check("无标记不拆驱动", uninstall.driver_installed_by_us(app_dir) is False)
+        plan = uninstall.uninstall_plan(app_dir, rec_dir, delete_records=False)
+        check("默认保留记录", str(rec_dir) in plan["keep_paths"]
+              and str(rec_dir) not in plan["dirs_to_delete"])
+        plan2 = uninstall.uninstall_plan(app_dir, rec_dir, delete_records=True)
+        check("全部删除才删记录", str(rec_dir) in plan2["dirs_to_delete"])
+        check("无标记不拆驱动", uninstall.driver_installed_by_us(app_dir) is False
+              and plan["delete_driver"] is False)
         (app_dir / "lhm_driver_installed.txt").write_text("x")
         check("有标记才拆驱动", uninstall.driver_installed_by_us(app_dir) is True)
         batch = Path(td) / "un.bat"
