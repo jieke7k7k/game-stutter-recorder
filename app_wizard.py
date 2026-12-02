@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-游戏卡顿记录程序 向导版（v1.3.0）
+游戏卡顿记录程序 向导版（v1.3.1）
 ================================
 用户 2026-10-28 确认的向导单文件版，界面样品：
   workspace/your_files/界面样品-向导版-步骤1.png（浅色/深色）
@@ -48,7 +48,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import recorder
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 # 报告 HTML 里写的是 recorder.VERSION，这里改成向导版的版本号。
 # 直接跑 python recorder.py --analyze 生成的报告仍是 1.0.0-试用版，
 # 那是 Tkinter 版的版本号，不是 bug，三个版本共用一个核心文件。
@@ -115,6 +115,24 @@ def relaunch_elevated():
         return ret > 32
     except Exception:
         return False
+
+
+def _elevation_handoff(lock, relaunch_fn):
+    """提权交接的锁处理（g 复审 P1，要求可单测）。
+
+    先显式释放单实例锁再拉起提权进程：不释放的话，新进程一启动就调
+    tryLock(0)，会被旧进程还占着的锁挡住，弹“已经在运行”后退出，
+    而旧进程随即也退出了，用户看到的就是“点了 UAC 同意，程序直接消失”。
+    返回 "relaunched"（已拉起提权进程，调用方应退出）、
+         "continue"（提权失败/被拒，已重新上锁，调用方降级继续）、
+         "exit"（重上锁失败，已有实例在跑，调用方应退出并提示）。
+    """
+    lock.unlock()
+    if relaunch_fn():
+        return "relaunched"
+    if lock.tryLock(0):
+        return "continue"
+    return "exit"
 
 
 def _base_name(name):
@@ -1450,7 +1468,10 @@ def main():
     # 第二个实例一启动就会把第一个的采集停掉，所以必须挡住）。
     lock_path = os.path.join(tempfile.gettempdir(), "GameStutterRecorder.lock")
     lock = QLockFile(lock_path)
-    if not lock.tryLock():
+    # v1.3.1 修复：PySide6（Qt6）的 QLockFile.tryLock(timeout) 必须传超时毫秒数，
+    # 无参调用在启动时直接抛 TypeError 导致整个程序闪退（v1.2.0/v1.3.0 都中招）。
+    # 传 0 表示只试一次、立即返回，正好是单实例检查要的语义。
+    if not lock.tryLock(0):
         QMessageBox.warning(None, "已经在运行", "游戏卡顿记录已经在运行了，不用再开一个。")
         return
     # v1.3 管理员门：已提权跳过；首次运行弹框说明原因并询问；
@@ -1472,12 +1493,20 @@ def main():
             msg.exec()
             if msg.clickedButton() == btn_admin:
                 _st.setValue("admin_preferred", True)
-                if relaunch_elevated():
+                _h = _elevation_handoff(lock, relaunch_elevated)
+                if _h == "exit":
+                    QMessageBox.warning(None, "已经在运行", "游戏卡顿记录已经在运行了，不用再开一个。")
+                    return
+                if _h == "relaunched":
                     return
             else:
                 _st.setValue("admin_preferred", False)
         elif pref in (True, "true", "True"):
-            if relaunch_elevated():
+            _h = _elevation_handoff(lock, relaunch_elevated)
+            if _h == "exit":
+                QMessageBox.warning(None, "已经在运行", "游戏卡顿记录已经在运行了，不用再开一个。")
+                return
+            if _h == "relaunched":
                 return
     win = RecorderWindow(app)
     win.window.show()
