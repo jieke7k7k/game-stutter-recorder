@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""向导版 v1.3.0 测试。
+"""向导版 v1.3.1 测试。
 
 跑法：python tests/test_wizard.py
 不依赖 PySide6（app_wizard 顶层不 import Qt，只有 GUI 路径才 import），
 所以在没有显示环境的机器上也能跑纯函数和分析一轮的断言。
 不破坏已有的 tests/test_regression.py（它仍断言 app_qt 1.1.0）。
 """
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -26,7 +27,68 @@ def check(name, cond, detail=""):
 
 def main():
     # 1. 版本
-    check("app_wizard 版本是 1.3.0", app_wizard.VERSION == "1.3.0", app_wizard.VERSION)
+    check("app_wizard 版本是 1.3.1", app_wizard.VERSION == "1.3.1", app_wizard.VERSION)
+
+    # 1b. v1.3.1 回归：QLockFile.tryLock() 必须带超时参数。
+    # PySide6（Qt6）的 tryLock(timeout) 无默认值，无参调用在 main() 里抛 TypeError，
+    # 导致 v1.2.0/v1.3.0 在真机上启动即闪退（--version 提前返回、单测不走 main，所以 CI 没拦住）。
+    for _fname in ("app_wizard.py", "app_qt.py"):
+        _src = (ROOT / _fname).read_text(encoding="utf-8")
+        # 互查 P1-2：子串匹配会被 tryLock( ) 绕过、又会误伤 tryLock(timeout=0)，改用正则。
+        check(f"{_fname} 没有无参 tryLock()",
+              re.search(r"tryLock\s*\(\s*\)", _src) is None, _fname)
+        # g 复审 P2：口径统一只认位置参数 tryLock(0)，不接受 tryLock(timeout=0)。
+        check(f"{_fname} 单实例用位置参数 tryLock(0)",
+              re.search(r"tryLock\s*\(\s*0\s*\)", _src) is not None, _fname)
+
+    # 1c. g 复审 P1 回归：提权交接必须先解锁再拉起，否则新进程被旧锁挡住。
+    # _elevation_handoff 是纯逻辑函数，用手写桩锁测三条分支，不碰真实 QLockFile
+    #（真实 QLockFile 语义由上面 1b 的真锁测试覆盖）。
+    class _FakeLock:
+        def __init__(self, relock_ok=True):
+            self.unlocked = 0
+            self.locked = 0
+            self._relock_ok = relock_ok
+
+        def unlock(self):
+            self.unlocked += 1
+
+        def tryLock(self, timeout):
+            assert timeout == 0, f"重上锁必须传 0，实际传了 {timeout!r}"
+            self.locked += 1
+            return self._relock_ok
+
+    _fl = _FakeLock()
+    check("提权成功时先解锁并返回 relaunched",
+          app_wizard._elevation_handoff(_fl, lambda: True) == "relaunched"
+          and _fl.unlocked == 1 and _fl.locked == 0, "")
+    _fl = _FakeLock(relock_ok=True)
+    check("提权被拒且重上锁成功时返回 continue",
+          app_wizard._elevation_handoff(_fl, lambda: False) == "continue"
+          and _fl.unlocked == 1 and _fl.locked == 1, "")
+    _fl = _FakeLock(relock_ok=False)
+    check("提权被拒且重上锁失败时返回 exit",
+          app_wizard._elevation_handoff(_fl, lambda: False) == "exit"
+          and _fl.unlocked == 1 and _fl.locked == 1, "")
+    _wizard_src = (ROOT / "app_wizard.py").read_text(encoding="utf-8")
+    check("main() 不再直接调 relaunch_elevated()",
+          "if relaunch_elevated():" not in _wizard_src, "")
+    check("main() 提权走 _elevation_handoff",
+          "_elevation_handoff(lock, relaunch_elevated)" in _wizard_src, "")
+    try:
+        from PySide6.QtCore import QLockFile
+    except ImportError:
+        print("SKIP QLockFile 真锁测试（本机无 PySide6，CI Windows 上会跑）")
+    else:
+        with tempfile.TemporaryDirectory() as td:
+            _p = str(Path(td) / "GameStutterRecorder.lock")
+            _lock1 = QLockFile(_p)
+            check("第一把锁 tryLock(0) 能拿到", _lock1.tryLock(0))
+            _lock2 = QLockFile(_p)
+            check("第二把锁 tryLock(0) 被挡住", not _lock2.tryLock(0))
+            _lock1.unlock()
+            check("第一把锁释放后第二把能拿到", _lock2.tryLock(0))
+            _lock2.unlock()
 
     # 2. 自动选中游戏：过滤系统进程，不默认选第一项
     check("自动选中过滤系统进程后选游戏",
