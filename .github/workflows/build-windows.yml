@@ -107,10 +107,20 @@ jobs:
       - name: List dist
         run: dir dist
       - name: Packaged exe version check
+        # v1.5.0 CI 教训：$LASTEXITCODE 对 GUI 子系统的 onefile exe 不可靠
+        # （三次失败里抛错信息中的退出码都显示为空；本地同命令打的包
+        # --version 打印 1.5.0 且退出码 0，实测无误）。
+        # 改用 Start-Process -Wait -PassThru 拿进程对象的 ExitCode，
+        # stdout/stderr 重定向到文件再读出来，不依赖 $LASTEXITCODE。
         timeout-minutes: 2
         run: |
-          $v = .\dist\GameStutterRecorder.exe --version
-          if ($LASTEXITCODE -ne 0) { throw "packaged exe --version failed with exit code $LASTEXITCODE" }
+          $p = Start-Process -FilePath ".\dist\GameStutterRecorder.exe" -ArgumentList "--version" -NoNewWindow -Wait -PassThru -RedirectStandardOutput "version.txt" -RedirectStandardError "version-err.txt"
+          $v = (Get-Content "version.txt" -Raw -ErrorAction SilentlyContinue)
+          $err = (Get-Content "version-err.txt" -Raw -ErrorAction SilentlyContinue)
+          Write-Host "version output: [$v]"
+          Write-Host "exit code: [$($p.ExitCode)]"
+          if ($err) { Write-Host "stderr: [$err]" }
+          if ($p.ExitCode -ne 0) { throw "packaged exe --version failed with exit code $($p.ExitCode)" }
           if (-not $v -or $v -notmatch "1.5.0") { throw "packaged exe version mismatch: $v" }
       - name: Packaged exe startup smoke test
         # g 复审 P0：旧版只查“8 秒后进程还在不在”是假阳性——PyInstaller
