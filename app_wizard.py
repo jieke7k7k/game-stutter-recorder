@@ -1983,7 +1983,18 @@ def main():
     args = parser.parse_args()
     if args.version:
         if _ensure_stdout():
-            print(VERSION)
+            # v1.5.0 CI 教训：--windowed 打包后，print 本身能写进管道，
+            # 但解释器退出时 TextIOWrapper 的收尾 flush 会报
+            # OSError: [Errno 22] Invalid argument（v1.4.0 就有，
+            # 旧版版本检查只看输出不看退出码，所以没发现）。
+            # 打完直接 os._exit(0)，跳过收尾 flush，保证退出码是 0。
+            # --version 在锁/窗口之前就返回，这里没任何东西要清理。
+            try:
+                print(VERSION, flush=True)
+            except OSError:
+                pass
+            import os
+            os._exit(0)
         else:
             from PySide6.QtWidgets import QApplication, QMessageBox
             app = QApplication(sys.argv)
