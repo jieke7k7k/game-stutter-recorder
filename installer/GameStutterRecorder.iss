@@ -1,10 +1,10 @@
-; 游戏卡顿记录 v1.4.0 安装程序（Inno Setup 6）
+; 游戏卡顿记录 v1.5.0 安装程序（Inno Setup 6）
 ; 中文向导；装到 Program Files；开始菜单 + 可选桌面快捷方式；
 ; Windows“已安装的应用”里有标准卸载入口（unins000.exe）。
 ; 注意：程序未签名，首次运行 SmartScreen 仍会出现一次（点“更多信息”→“仍要运行”）。
 ; 本脚本只做打包定义，不改程序逻辑；构建须在 Windows + Inno Setup 下进行。
 #define MyAppName "游戏卡顿记录"
-#define MyAppVersion "1.4.0"
+#define MyAppVersion "1.5.0"
 #define MyAppExeName "GameStutterRecorder.exe"
 
 [Setup]
@@ -15,7 +15,7 @@ AppPublisher=小马
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
-OutputBaseFilename=GameStutterRecorder-Setup-1.4.0
+OutputBaseFilename=GameStutterRecorder-Setup-1.5.0
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
