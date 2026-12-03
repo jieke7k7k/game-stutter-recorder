@@ -8,6 +8,7 @@
 不破坏已有的 tests/test_regression.py（它仍断言 app_qt 1.1.0）。
 """
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -28,6 +29,17 @@ def check(name, cond, detail=""):
 def main():
     # 1. 版本
     check("app_wizard 版本是 1.5.0", app_wizard.VERSION == "1.5.0", app_wizard.VERSION)
+
+    # 1a. v1.5.0 CI 教训：--version 必须退出码 0 且输出版本号。
+    # 打包的 --windowed exe 在解释器收尾 flush stdout 时会报
+    # OSError 22（v1.4.0 就有），旧检查只看输出所以没发现；
+    # 修复是打完 os._exit(0)。子进程实跑验证（--version 在建窗前返回，
+    # 不需要显示环境）。
+    _r = subprocess.run(
+        [sys.executable, str(ROOT / "app_wizard.py"), "--version"],
+        capture_output=True, text=True, timeout=60)
+    check("--version 退出码是 0", _r.returncode == 0, _r.returncode)
+    check("--version 输出是 1.5.0", _r.stdout.strip() == "1.5.0", repr(_r.stdout))
 
     # 1b. v1.3.1 回归：QLockFile.tryLock() 必须带超时参数。
     # PySide6（Qt6）的 tryLock(timeout) 无默认值，无参调用在 main() 里抛 TypeError，
