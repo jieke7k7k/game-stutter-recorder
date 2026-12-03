@@ -27,7 +27,7 @@ def check(name, cond, detail=""):
 
 def main():
     # 1. 版本
-    check("app_wizard 版本是 1.4.0", app_wizard.VERSION == "1.4.0", app_wizard.VERSION)
+    check("app_wizard 版本是 1.5.0", app_wizard.VERSION == "1.5.0", app_wizard.VERSION)
 
     # 1b. v1.3.1 回归：QLockFile.tryLock() 必须带超时参数。
     # PySide6（Qt6）的 tryLock(timeout) 无默认值，无参调用在 main() 里抛 TypeError，
