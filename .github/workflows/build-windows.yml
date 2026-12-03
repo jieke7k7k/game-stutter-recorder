@@ -62,7 +62,8 @@ jobs:
       - name: Version check
         run: |
           $v = python app_wizard.py --version
-          if ($v -notmatch "1.5.0") { throw "wizard version mismatch: $v" }
+          if ($LASTEXITCODE -ne 0) { throw "wizard --version failed with exit code $LASTEXITCODE" }
+          if (-not $v -or $v -notmatch "1.5.0") { throw "wizard version mismatch: $v" }
       - name: Download PresentMon from official release
         run: |
           Invoke-WebRequest -Uri "https://github.com/GameTechDev/PresentMon/releases/download/v2.6.0/PresentMon-2.6.0-x64.exe" -OutFile "PresentMon.exe"
@@ -84,14 +85,30 @@ jobs:
         # g 复审 P2：PySide6 在测试前已装过，这里只装 PyInstaller，不重复装。
         run: pip install pyinstaller
       - name: Build exe
-        run: pyinstaller --onefile --windowed --name GameStutterRecorder --add-data "PresentMon.exe;." --add-data "LhmWrapper.exe;." --hidden-import history --hidden-import uninstall --hidden-import pdh_nvml app_wizard.py
+        # v1.5.0 CI 教训：两次 Windows 构建的包都缺 recorder 模块
+        # （--version 与启动冒烟都报 No module named 'recorder'，包还小了
+        # 约 4MB），本地 Linux 同命令构建却完整。原因未明，先显式钉死
+        # --hidden-import recorder（与 history/uninstall/pdh_nvml 同款），
+        # 再由下面的诊断步骤把 warn 文件与 TOC 打印出来定位根因。
+        run: pyinstaller --onefile --windowed --name GameStutterRecorder --add-data "PresentMon.exe;." --add-data "LhmWrapper.exe;." --hidden-import history --hidden-import uninstall --hidden-import pdh_nvml --hidden-import recorder app_wizard.py
+      - name: Diagnose bundle contents
+        run: |
+          python --version
+          python -c "import PySide6; print('PySide6', PySide6.__version__)"
+          Write-Host "--- warn file: recorder/toast lines ---"
+          Select-String -Path build\GameStutterRecorder\warn-GameStutterRecorder.txt -Pattern "recorder|toast" -SimpleMatch
+          Write-Host "--- TOC: recorder present? ---"
+          if (Select-String -Path build\GameStutterRecorder\Analysis-00.toc -Pattern "'recorder'" -SimpleMatch -Quiet) { Write-Host "TOC has recorder" } else { throw "TOC missing recorder" }
+          Write-Host "--- TOC PYMODULE count ---"
+          (Select-String -Path build\GameStutterRecorder\Analysis-00.toc -Pattern "PYMODULE").Count
       - name: List dist
         run: dir dist
       - name: Packaged exe version check
         timeout-minutes: 2
         run: |
           $v = .\dist\GameStutterRecorder.exe --version
-          if ($v -notmatch "1.5.0") { throw "packaged exe version mismatch: $v" }
+          if ($LASTEXITCODE -ne 0) { throw "packaged exe --version failed with exit code $LASTEXITCODE" }
+          if (-not $v -or $v -notmatch "1.5.0") { throw "packaged exe version mismatch: $v" }
       - name: Packaged exe startup smoke test
         # g 复审 P0：旧版只查“8 秒后进程还在不在”是假阳性——PyInstaller
         # --windowed 下未捕获异常会弹模态报错框挂起进程，坏包也会判活；
