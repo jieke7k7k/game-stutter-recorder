@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-游戏卡顿记录程序 向导版（v1.4.0）
+游戏卡顿记录程序 向导版（v1.5.0）
 ================================
 用户 2026-10-28 确认的向导单文件版，界面样品：
   workspace/your_files/界面样品-向导版-步骤1.png（浅色/深色）
@@ -48,7 +48,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import recorder
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 # 报告 HTML 里写的是 recorder.VERSION，这里改成向导版的版本号。
 # 直接跑 python recorder.py --analyze 生成的报告仍是 1.0.0-试用版，
 # 那是 Tkinter 版的版本号，不是 bug，三个版本共用一个核心文件。
@@ -730,6 +730,8 @@ class RecorderWindow:
         self._pm_exit_noted = False
         self.hotkey_available = False
         self._hotkey_uninstall = lambda: None
+        # v1.5.0：录制提示浮窗（ui/toast.py），懒创建、单实例复用。
+        self._toast = None
         # v1.4.0：热键可改，默认 F9；键码与显示名存 QSettings。
         try:
             self.hotkey_vk = int(self.settings.value("hotkey_vk", DEFAULT_HOTKEY_VK) or DEFAULT_HOTKEY_VK)
@@ -1144,9 +1146,23 @@ class RecorderWindow:
         from PySide6.QtCore import QTimer
         if self.step == 1:
             if self.game_combo.currentText().strip():
-                QTimer.singleShot(0, self.start_recording)
+                QTimer.singleShot(0, lambda: self.start_recording(via_hotkey=True))
         elif self.step == 2 and self.recording:
-            QTimer.singleShot(0, self._primary_clicked)
+            QTimer.singleShot(0, lambda: self._primary_clicked(via_hotkey=True))
+
+    def _show_hotkey_toast(self, text):
+        """v1.5.0：热键触发的开始/停止，在游戏画面右下角飘一句 2 秒提示。
+
+        只有热键触发才飘——点按钮时向导就在眼前，第 2 页自己会变，
+        不需要它。浮窗本身绝不抢焦点（ui/toast.py 里保证）。
+        """
+        try:
+            from ui import toast as _toast_mod
+            if self._toast is None:
+                self._toast = _toast_mod.RecordingToast()
+            self._toast.show_message(text)
+        except Exception:
+            pass
 
     def refresh_processes(self):
         """刷新进程列表：有已选游戏时保留用户选择，否则自动选中一个。
@@ -1184,7 +1200,7 @@ class RecorderWindow:
         if not procs and self.step == 1 and not self.recording:
             self.note_label.setText("进程列表读取失败，可手动输入游戏 exe 名。")
 
-    def _primary_clicked(self, force=False):
+    def _primary_clicked(self, force=False, via_hotkey=False):
         # 双击误停防护（v1.1 的坑）：开始后 1 秒内忽略停止点击。
         if not force and self.recording and self.start_monotonic is not None:
             if time.monotonic() - self.start_monotonic < 1.0:
@@ -1192,6 +1208,10 @@ class RecorderWindow:
         if self.analyzing:
             return
         if self.step == 2 and self.recording:
+            # v1.5.0：热键停的才飘浮窗——用户在游戏里，看不到“分析中…”。
+            # 放在 stop 之前：浮窗是独立顶层窗，不会被分析流程盖住。
+            if via_hotkey:
+                self._show_hotkey_toast("已停止记录 · 正在分析…")
             self.stop_and_analyze()
         elif self.step == 1:
             self.start_recording()
@@ -1234,7 +1254,7 @@ class RecorderWindow:
             self._open_settings()
         return None
 
-    def start_recording(self):
+    def start_recording(self, via_hotkey=False):
         from PySide6.QtWidgets import QMessageBox
         game = self.game_combo.currentText().strip()
         if not game:
@@ -1330,6 +1350,10 @@ class RecorderWindow:
         self.recording_game_label.setText(f"{game} · 正在记录中")
         self._refresh_all()
         self.timer.start()
+        # v1.5.0：只有热键触发才飘浮窗——这时用户在游戏里，看不到第 2 页。
+        # 放在最后：前面任何一步失败都会提前 return，不会误报“已开始”。
+        if via_hotkey:
+            self._show_hotkey_toast(f"已开始记录 · 再按 {self.hotkey_name} 停止")
 
     def _stop_processes(self):
         """停传感器线程和 PresentMon，带超时，超时就杀掉，不留孤儿进程。
@@ -1501,6 +1525,9 @@ class RecorderWindow:
             return
         self._hotkey_uninstall()
         self._stop_processes()
+        # v1.5.0：退出前关掉可能还飘着的浮窗（它是独立顶层窗，不跟主窗走）。
+        if self._toast is not None:
+            self._toast.close()
         event.accept()
 
     # -- 设置（PresentMon 路径平时只在这里，不摆主界面） -----------------------
