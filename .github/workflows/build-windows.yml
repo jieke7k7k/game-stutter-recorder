@@ -97,8 +97,11 @@ jobs:
           python -c "import PySide6; print('PySide6', PySide6.__version__)"
           Write-Host "--- warn file: recorder/toast lines ---"
           Select-String -Path build\GameStutterRecorder\warn-GameStutterRecorder.txt -Pattern "recorder|toast" -SimpleMatch
-          Write-Host "--- TOC: recorder present? ---"
-          if (Select-String -Path build\GameStutterRecorder\Analysis-00.toc -Pattern "'recorder'" -SimpleMatch -Quiet) { Write-Host "TOC has recorder" } else { throw "TOC missing recorder" }
+          Write-Host "--- TOC: recorder + ui.toast present as top-level modules? ---"
+          # 注意：只匹配 ('recorder', 这种元组开头；裸 'recorder' 会误中路径里的
+          # game-stutter-recorder 字符串（v1.5.0 CI 教训：诊断假通过）。
+          if (Select-String -Path build\GameStutterRecorder\Analysis-00.toc -Pattern "('recorder'," -SimpleMatch -Quiet) { Write-Host "TOC has recorder" } else { throw "TOC missing recorder" }
+          if (Select-String -Path build\GameStutterRecorder\Analysis-00.toc -Pattern "('ui.toast'," -SimpleMatch -Quiet) { Write-Host "TOC has ui.toast" } else { throw "TOC missing ui.toast" }
           Write-Host "--- TOC PYMODULE count ---"
           (Select-String -Path build\GameStutterRecorder\Analysis-00.toc -Pattern "PYMODULE").Count
       - name: List dist
